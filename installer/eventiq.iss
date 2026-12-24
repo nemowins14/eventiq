@@ -1,7 +1,7 @@
 ; Makes one setup file for Windows (Inno Setup)
 [Setup]
 AppName=EventIQ
-AppVersion=1.1.0
+AppVersion=1.2.0
 AppPublisher=EventIQ student project
 DefaultDirName={autopf}\EventIQ
 DisableProgramGroupPage=yes
