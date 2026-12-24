@@ -8,6 +8,7 @@ import '../core/styles.dart';
 const demoAccounts = {
   'Student': ('student@eventiq.test', 'Student123!'),
   'Organizer': ('organizer@eventiq.test', 'Organize123!'),
+  'Ticket checker': ('member@eventiq.test', 'Member123!'),
   'Admin': ('admin@eventiq.test', 'Admin123!'),
 };
 

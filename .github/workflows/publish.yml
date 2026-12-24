@@ -18,7 +18,7 @@ concurrency:
 env:
   SERVER: https://eventiq-nemowins14.onrender.com
   FLUTTER: 3.50.4
-  VERSION: v1.0.0
+  VERSION: v1.1.0
 
 jobs:
   test-server:

@@ -1,7 +1,8 @@
 """EventIQ back end: API routes and business rules.
 
 Sections: 1 Setup   2 Helpers   3 Accounts   4 Events   5 Registrations
-          6 Check-in   7 Event team   8 Insights   9 Notifications   10 Administration
+          6 Check-in   7 Event work   8 Insights   9 Notifications   10 Clubs and teams
+          11 Administration
 """
 import os
 from contextlib import asynccontextmanager
@@ -9,9 +10,10 @@ from datetime import timedelta, timezone
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session, joinedload
 
 import schemas
 from db import (
@@ -39,6 +41,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware)  # smaller answers arrive faster
 
 
 @app.get("/health")
@@ -49,6 +52,7 @@ def health():
 # ================================================================ 2 Helpers
 
 bearer = HTTPBearer(auto_error=False)
+BLOCKED = "This account was blocked by an administrator"
 
 
 def current_user(
@@ -60,6 +64,8 @@ def current_user(
     user = db.get(User, user_id) if user_id else None
     if user is None:
         raise HTTPException(401, "Please log in")
+    if user.blocked:
+        raise HTTPException(401, BLOCKED)
     return user
 
 
@@ -82,22 +88,44 @@ def find(db, table, row_id, name):
     return row
 
 
-def is_member(db, user, organization_id):
-    """Administrators manage every club. Organizers manage only their own."""
-    if user.role == "admin":
-        return True
-    return user.role == "organizer" and db.scalar(
-        select(Membership).where(
-            Membership.user_id == user.user_id,
-            Membership.organization_id == organization_id)) is not None
+# What each kind of access allows. A higher number includes the lower ones.
+LEVELS = {"scanner": 1, "organizer": 2, "leader": 3, "admin": 4}
 
 
-def managed_event(db, user, event_id):
-    """Return the event only if this user is allowed to manage it."""
+def my_clubs(db, user):
+    """The clubs of this user and the access in each one, for example {1: "leader"}."""
+    rows = db.execute(select(Membership.organization_id, Membership.org_role).where(
+        Membership.user_id == user.user_id))
+    return {club: access for club, access in rows}
+
+
+def access_to(db, user, organization_id):
+    """The access of this user in one club, or None."""
+    return "admin" if user.role == "admin" else my_clubs(db, user).get(organization_id)
+
+
+def need_access(db, user, organization_id, needed):
+    access = access_to(db, user, organization_id)
+    if access is None:
+        raise HTTPException(403, "This belongs to another organization")
+    if LEVELS[access] < LEVELS[needed]:
+        raise HTTPException(403, "Your access does not allow this")
+
+
+def managed_event(db, user, event_id, needed="organizer"):
+    """Return the event only if this user has the needed access to it."""
     event = find(db, Event, event_id, "Event")
-    if not is_member(db, user, event.organization_id):
-        raise HTTPException(403, "This event belongs to another organization")
+    need_access(db, user, event.organization_id, needed)
     return event
+
+
+def managers(db, organization_id):
+    """The people who receive news about the events of a club."""
+    team = select(Membership.user_id).where(
+        Membership.organization_id == organization_id,
+        Membership.org_role.in_(["leader", "organizer"]))
+    return db.scalars(select(User.user_id).where(
+        or_(User.role == "admin", User.user_id.in_(team)))).all()
 
 
 def count(db, event_id, *conditions):
@@ -124,12 +152,16 @@ def time_text(value):
 
 # These functions choose which fields are sent to the app.
 
-def user_json(user):
-    return {"id": user.user_id, "name": user.name, "email": user.email, "role": user.role}
+def user_json(db, user):
+    """can_organize is False for people who only check tickets."""
+    clubs = my_clubs(db, user).values()
+    return {"id": user.user_id, "name": user.name, "email": user.email, "role": user.role,
+            "can_organize": user.role == "admin" or any(LEVELS[a] >= 2 for a in clubs)}
 
 
-def event_json(db, event):
-    registered = confirmed_seats(db, event.event_id)
+def event_json(db, event, registered=None, access=None):
+    if registered is None:
+        registered = confirmed_seats(db, event.event_id)
     return {
         "id": event.event_id, "title": event.title, "description": event.description,
         "category": event.category, "status": event.status, "capacity": event.capacity,
@@ -139,7 +171,20 @@ def event_json(db, event):
         "venue_name": event.venue.name if event.venue else "Venue to be announced",
         "organization_id": event.organization_id,
         "organization_name": event.organization.name,
+        "access": access,
     }
+
+
+def event_list(db, query, clubs=None):
+    """Many events with three database questions in total, not several for each event."""
+    events = db.scalars(query.options(
+        joinedload(Event.venue), joinedload(Event.organization))).all()
+    seats = dict(db.execute(select(Registration.event_id, func.count()).where(
+        Registration.status == "confirmed",
+        Registration.event_id.in_([event.event_id for event in events]),
+    ).group_by(Registration.event_id)).all())
+    return [event_json(db, event, seats.get(event.event_id, 0),
+                       (clubs or {}).get(event.organization_id)) for event in events]
 
 
 def registration_json(registration):
@@ -148,7 +193,7 @@ def registration_json(registration):
         "id": registration.registration_id, "status": registration.status,
         "ticket_code": registration.ticket_code,
         "checked_in_at": time_text(registration.checked_in_at),
-        "event_id": event.event_id, "event_title": event.title,
+        "event_id": event.event_id, "event_title": event.title, "event_status": event.status,
         "starts_at": time_text(event.starts_at),
         "venue_name": event.venue.name if event.venue else "Venue to be announced",
     }
@@ -163,9 +208,9 @@ def venue_json(venue):
             "building": venue.building, "capacity": venue.capacity}
 
 
-def organization_json(organization):
+def organization_json(organization, access="admin"):
     return {"id": organization.organization_id, "name": organization.name,
-            "description": organization.description}
+            "description": organization.description, "access": access}
 
 
 # ================================================================ 3 Accounts
@@ -178,7 +223,7 @@ def sign_up(data: schemas.SignUpIn, db: Session = Depends(get_db)):
     user = User(name=data.name, email=data.email, password_hash=hash_password(data.password))
     db.add(user)
     db.commit()
-    return {"token": create_token(user.user_id), "user": user_json(user)}
+    return {"token": create_token(user.user_id), "user": user_json(db, user)}
 
 
 @app.post("/auth/login")
@@ -186,12 +231,26 @@ def log_in(data: schemas.LoginIn, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == data.email))
     if user is None or not check_password(data.password, user.password_hash):
         raise HTTPException(401, "Wrong e-mail or password")
-    return {"token": create_token(user.user_id), "user": user_json(user)}
+    if user.blocked:
+        raise HTTPException(403, BLOCKED)
+    return {"token": create_token(user.user_id), "user": user_json(db, user)}
 
 
 @app.get("/auth/me")
-def my_account(user: User = Depends(current_user)):
-    return user_json(user)
+def my_account(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return user_json(db, user)
+
+
+@app.post("/auth/password")
+def change_password(data: schemas.NewPasswordIn, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)):
+    if user.role == "admin" and os.getenv("EVENTIQ_ADMIN_PASSWORD"):
+        raise HTTPException(400, "The admin password is changed in the Render dashboard")
+    if not check_password(data.old_password, user.password_hash):
+        raise HTTPException(400, "The current password is wrong")
+    user.password_hash = hash_password(data.new_password)
+    db.commit()
+    return {"message": "Password changed"}
 
 
 # ================================================================ 4 Events
@@ -228,39 +287,40 @@ def venue_conflict(db, venue_id, start, end, ignore_event_id=None):
 
 @app.get("/events")
 def published_events(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    events = db.scalars(select(Event).where(
+    return event_list(db, select(Event).where(
         Event.status == "published", Event.ends_at > now()).order_by(Event.starts_at))
-    return [event_json(db, event) for event in events]
 
 
 @app.get("/events/mine")
 def my_events(user: User = Depends(staff_user), db: Session = Depends(get_db)):
     query = select(Event).order_by(Event.starts_at)
-    if user.role != "admin":
-        clubs = select(Membership.organization_id).where(Membership.user_id == user.user_id)
-        query = query.where(Event.organization_id.in_(clubs))
-    return [event_json(db, event) for event in db.scalars(query)]
+    if user.role == "admin":
+        return event_list(db, query)
+    clubs = my_clubs(db, user)
+    return event_list(db, query.where(Event.organization_id.in_(clubs)), clubs)
 
 
 @app.get("/events/{event_id}")
 def one_event(event_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     event = find(db, Event, event_id, "Event")
-    if event.status != "published" and not is_member(db, user, event.organization_id):
+    access = access_to(db, user, event.organization_id)
+    if event.status != "published" and access is None:
         raise HTTPException(404, "Event not found")
-    return event_json(db, event)
+    return event_json(db, event, access=access)
 
 
 @app.post("/events", status_code=201)
 def create_event(data: schemas.NewEventIn, user: User = Depends(staff_user),
                  db: Session = Depends(get_db)):
     find(db, Organization, data.organization_id, "Organization")
-    if not is_member(db, user, data.organization_id):
-        raise HTTPException(403, "You are not an organizer of this organization")
+    need_access(db, user, data.organization_id, "organizer")
     start, end = check_event_rules(db, data)
     event = Event(title=data.title, description=data.description, category=data.category,
                   capacity=data.capacity, venue_id=data.venue_id, starts_at=start, ends_at=end,
                   organization_id=data.organization_id, status="pending")
     db.add(event)
+    for admin_id in db.scalars(select(User.user_id).where(User.role == "admin")):
+        notify(db, admin_id, "Event to approve", f"{data.title} is waiting for your decision.")
     db.commit()
     return event_json(db, event)
 
@@ -300,6 +360,25 @@ def cancel_event(event_id: int, user: User = Depends(staff_user), db: Session = 
     return event_json(db, event)
 
 
+@app.post("/events/{event_id}/end")
+def end_event(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """Close the event: no more registrations or check-ins. Ask attendees for feedback."""
+    event = managed_event(db, user, event_id)
+    if event.status != "published":
+        raise HTTPException(409, f"This event is {event.status}")
+    for registration in active_registrations(db, event_id):
+        if registration.checked_in_at:
+            notify(db, registration.user_id, "How was the event?",
+                   f"{event.title} has ended. Give your feedback in My tickets.")
+        elif registration.status == "waitlist":
+            registration.status = "cancelled"
+    event.status = "completed"
+    if event.starts_at < now() < event.ends_at:
+        event.ends_at = now()
+    db.commit()
+    return event_json(db, event)
+
+
 def active_registrations(db, event_id):
     return db.scalars(select(Registration).where(
         Registration.event_id == event_id, Registration.status != "cancelled")).all()
@@ -316,7 +395,10 @@ def tell_registered_people(db, event, title, message):
 @app.post("/events/{event_id}/register", status_code=201)
 def register(event_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     """The whole function is one transaction, so a seat cannot be given twice."""
-    # The row lock does the same job on PostgreSQL. SQLite ignores it (see db.py).
+    # The row locks do the same job on PostgreSQL. SQLite ignores them (see db.py).
+    # The first one makes two requests of the same student wait for each other.
+    db.scalar(select(User.user_id).where(
+        User.user_id == user.user_id).with_for_update(key_share=True))
     event = db.scalar(select(Event).where(Event.event_id == event_id).with_for_update())
     if event is None or event.status != "published" or event.starts_at <= now():
         raise HTTPException(400, "Registration is not open for this event")
@@ -325,6 +407,10 @@ def register(event_id: int, user: User = Depends(current_user), db: Session = De
         Registration.event_id == event_id, Registration.user_id == user.user_id))
     if registration and registration.status != "cancelled":
         raise HTTPException(409, "You are already registered for this event")
+
+    other = event_at_the_same_time(db, user, event)
+    if other:
+        raise HTTPException(409, f"You are already registered for {other.title} at this time")
     if registration is None:
         registration = Registration(event_id=event_id, user_id=user.user_id)
         registration.event = event
@@ -343,10 +429,22 @@ def register(event_id: int, user: User = Depends(current_user), db: Session = De
     return registration_json(registration)
 
 
+def event_at_the_same_time(db, user, event):
+    """Another event of this student that overlaps. Waiting lists count too."""
+    return db.scalar(select(Event).join(Registration).where(
+        Registration.user_id == user.user_id,
+        Registration.status != "cancelled",
+        Event.event_id != event.event_id,
+        Event.status == "published",
+        Event.starts_at < event.ends_at,
+        Event.ends_at > event.starts_at).limit(1))
+
+
 @app.get("/registrations/me")
 def my_registrations(user: User = Depends(current_user), db: Session = Depends(get_db)):
     registrations = db.scalars(select(Registration).join(Event).where(
-        Registration.user_id == user.user_id).order_by(Event.starts_at.desc()))
+        Registration.user_id == user.user_id).order_by(Event.starts_at.desc()).options(
+        joinedload(Registration.event).joinedload(Event.venue)))
     return [registration_json(registration) for registration in registrations]
 
 
@@ -358,6 +456,8 @@ def cancel_registration(registration_id: int, user: User = Depends(current_user)
         raise HTTPException(409, "This registration is already cancelled")
     if registration.checked_in_at:
         raise HTTPException(409, "You have already checked in")
+    if registration.event.status != "published":
+        raise HTTPException(409, "This event has ended")
     event = db.scalar(select(Event).where(
         Event.event_id == registration.event_id).with_for_update())
     registration.status = "cancelled"
@@ -377,6 +477,9 @@ def give_feedback(registration_id: int, data: schemas.FeedbackIn,
         raise HTTPException(409, "You have already given feedback")
     db.add(Feedback(event_id=registration.event_id, user_id=user.user_id,
                     rating=data.rating, comment=data.comment))
+    event = registration.event
+    for person in managers(db, event.organization_id):
+        notify(db, person, "New feedback", f"{event.title} received {data.rating} of 5 stars.")
     db.commit()
     return {"message": "Thank you for your feedback"}
 
@@ -412,7 +515,9 @@ def fill_free_seats(db, event):
 @app.post("/checkin")
 def check_in(data: schemas.CheckInIn, user: User = Depends(staff_user),
              db: Session = Depends(get_db)):
-    managed_event(db, user, data.event_id)
+    event = managed_event(db, user, data.event_id, "scanner")
+    if event.status != "published":
+        raise HTTPException(409, f"Check-in is closed. This event is {event.status}")
     registration = db.scalar(select(Registration).where(
         Registration.ticket_code == data.ticket_code,
         Registration.event_id == data.event_id,
@@ -427,16 +532,27 @@ def check_in(data: schemas.CheckInIn, user: User = Depends(staff_user),
     return {"message": "Checked in", "student_name": registration.user.name}
 
 
-# ================================================================ 7 Event team
+# ================================================================ 7 Event work
 
 
 @app.get("/events/{event_id}/attendees")
 def attendees(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
-    managed_event(db, user, event_id)
+    managed_event(db, user, event_id, "scanner")
     rows = db.scalars(select(Registration).where(
-        Registration.event_id == event_id).order_by(Registration.created_at))
+        Registration.event_id == event_id).order_by(Registration.created_at).options(
+        joinedload(Registration.user)))
     return [{"id": row.registration_id, "student_name": row.user.name, "status": row.status,
              "checked_in_at": time_text(row.checked_in_at)} for row in rows]
+
+
+@app.get("/events/{event_id}/feedback")
+def event_feedback(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """The ratings and comments. Names are left out, so people can be honest."""
+    managed_event(db, user, event_id)
+    rows = db.scalars(select(Feedback).where(
+        Feedback.event_id == event_id).order_by(Feedback.feedback_id.desc()))
+    return [{"rating": row.rating, "comment": row.comment,
+             "created_at": time_text(row.created_at)} for row in rows]
 
 
 @app.get("/events/{event_id}/tasks")
@@ -490,7 +606,7 @@ def add_expense(event_id: int, data: schemas.ExpenseIn, user: User = Depends(sta
 
 @app.get("/events/{event_id}/insights")
 def event_insights(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
-    managed_event(db, user, event_id)
+    managed_event(db, user, event_id, "scanner")
     confirmed = confirmed_seats(db, event_id)
     checked_in = count(db, event_id, Registration.checked_in_at.is_not(None))
     rating = db.scalar(select(func.avg(Feedback.rating)).where(Feedback.event_id == event_id))
@@ -522,7 +638,9 @@ def attendance_forecast(user: User = Depends(staff_user), db: Session = Depends(
     """Average attendance of past events. This is a simple baseline, not a trained model."""
     events = [event["id"] for event in my_events(user, db)]
     past = db.scalars(select(Event.event_id).where(
-        Event.event_id.in_(events), Event.status == "published", Event.ends_at < now())).all()
+        Event.event_id.in_(events),
+        or_(Event.status == "completed",
+            (Event.status == "published") & (Event.ends_at < now())))).all()
     past = [event_id for event_id in past if confirmed_seats(db, event_id) > 0]
     if len(past) < MIN_PAST_EVENTS:
         return {"available": False, "past_events": len(past),
@@ -560,10 +678,25 @@ def free_slots(data: schemas.SlotSearchIn, user: User = Depends(staff_user),
 # ================================================================ 9 Notifications
 
 
+@app.get("/notifications/count")
+def new_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The number on the bell in the app."""
+    return {"new": db.scalar(select(func.count()).select_from(Notification).where(
+        Notification.user_id == user.user_id, Notification.seen.is_(False)))}
+
+
+@app.post("/notifications/read-all")
+def read_all_notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    db.execute(update(Notification).where(
+        Notification.user_id == user.user_id).values(seen=True))
+    db.commit()
+    return {"message": "Marked as read"}
+
+
 @app.get("/notifications")
 def notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Notification).where(
-        Notification.user_id == user.user_id).order_by(Notification.notification_id.desc()))
+        Notification.user_id == user.user_id).order_by(Notification.notification_id.desc()).limit(100))
     return [{"id": row.notification_id, "title": row.title, "message": row.message,
              "seen": row.seen, "created_at": time_text(row.created_at)} for row in rows]
 
@@ -579,7 +712,7 @@ def read_notification(notification_id: int, user: User = Depends(current_user),
     return {"message": "Marked as read"}
 
 
-# ================================================================ 10 Administration
+# ================================================================ 10 Clubs and teams
 
 
 @app.get("/venues")
@@ -590,7 +723,109 @@ def venues(user: User = Depends(current_user), db: Session = Depends(get_db)):
 @app.get("/organizations")
 def organizations(user: User = Depends(staff_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Organization).order_by(Organization.name))
-    return [organization_json(row) for row in rows if is_member(db, user, row.organization_id)]
+    if user.role == "admin":
+        return [organization_json(row) for row in rows]
+    clubs = my_clubs(db, user)
+    return [organization_json(row, clubs[row.organization_id])
+            for row in rows if row.organization_id in clubs]
+
+
+@app.get("/organizations/{organization_id}/team")
+def team(organization_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    need_access(db, user, organization_id, "leader")
+    rows = db.execute(select(User, Membership.org_role).join(
+        Membership, Membership.user_id == User.user_id).where(
+        Membership.organization_id == organization_id).order_by(User.name))
+    return [{"id": person.user_id, "name": person.name, "email": person.email,
+             "access": access} for person, access in rows]
+
+
+@app.post("/organizations/{organization_id}/team", status_code=201)
+def add_to_team(organization_id: int, data: schemas.TeamMemberIn,
+                user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """Give a person access. If the e-mail has no account yet, create one."""
+    club = find(db, Organization, organization_id, "Organization")
+    need_access(db, user, organization_id, "leader")
+    if data.access == "leader" and user.role != "admin":
+        raise HTTPException(403, "Only an administrator can choose a main organizer")
+
+    person = db.scalar(select(User).where(User.email == data.email))
+    created = person is None
+    if created:
+        if len(data.name) < 2 or len(data.password) < 8:
+            raise HTTPException(400, "This e-mail is new. Enter a name and a password "
+                                     "with at least 8 characters")
+        person = User(name=data.name, email=data.email,
+                      password_hash=hash_password(data.password), blocked=False)
+        db.add(person)
+        db.flush()
+    if person.role == "admin":
+        raise HTTPException(409, "An administrator already has access to everything")
+
+    membership = find_membership(db, person.user_id, organization_id)
+    if membership is None:
+        membership = Membership(user_id=person.user_id, organization_id=organization_id)
+        db.add(membership)
+    elif membership.org_role == "leader" and user.role != "admin":
+        raise HTTPException(403, "Only an administrator can change a main organizer")
+    membership.org_role = data.access
+    person.role = "organizer"
+    notify(db, person.user_id, "Team access", f"You are now in the team of {club.name}.")
+    db.commit()
+    return {"id": person.user_id, "name": person.name, "email": person.email,
+            "access": data.access, "created": created}
+
+
+@app.post("/organizations/{organization_id}/team/{user_id}/remove")
+def remove_from_team(organization_id: int, user_id: int, user: User = Depends(staff_user),
+                     db: Session = Depends(get_db)):
+    """The person keeps the account, but can no longer manage this club."""
+    need_access(db, user, organization_id, "leader")
+    membership = find_membership(db, user_id, organization_id)
+    if membership is None:
+        raise HTTPException(404, "This person is not in the team")
+    if membership.org_role == "leader" and user.role != "admin":
+        raise HTTPException(403, "Only an administrator can remove a main organizer")
+    db.delete(membership)
+    db.flush()
+    person = db.get(User, user_id)
+    if not my_clubs(db, person):
+        person.role = "student"
+    db.commit()
+    return {"message": "Access removed"}
+
+
+def find_membership(db, user_id, organization_id):
+    return db.scalar(select(Membership).where(
+        Membership.user_id == user_id, Membership.organization_id == organization_id))
+
+
+# ================================================================ 11 Administration
+
+
+@app.get("/admin/users")
+def all_users(admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Every account, with the clubs that each person can manage."""
+    clubs = {}
+    for user_id, club_id, club, access in db.execute(select(
+            Membership.user_id, Organization.organization_id, Organization.name,
+            Membership.org_role).join(Organization)):
+        clubs.setdefault(user_id, []).append({"id": club_id, "name": club, "access": access})
+    return [{"id": user.user_id, "name": user.name, "email": user.email, "role": user.role,
+             "blocked": user.blocked, "clubs": clubs.get(user.user_id, [])}
+            for user in db.scalars(select(User).order_by(User.email))]
+
+
+@app.patch("/admin/users/{user_id}")
+def block_user(user_id: int, data: schemas.BlockIn, admin: User = Depends(admin_user),
+               db: Session = Depends(get_db)):
+    """A blocked person is logged out at once and cannot log in again."""
+    user = find(db, User, user_id, "Account")
+    if user.role == "admin":
+        raise HTTPException(409, "An administrator cannot be blocked")
+    user.blocked = data.blocked
+    db.commit()
+    return {"message": "Account blocked" if data.blocked else "Account unblocked"}
 
 
 @app.post("/admin/events/{event_id}/approve")
@@ -608,9 +843,7 @@ def decide(db, event_id, status, title, message):
     if event.status != "pending":
         raise HTTPException(409, f"This event is already {event.status}")
     event.status = status
-    members = db.scalars(select(Membership.user_id).where(
-        Membership.organization_id == event.organization_id)).all()
-    for user_id in members:
+    for user_id in managers(db, event.organization_id):
         notify(db, user_id, title, f"{event.title} {message}")
     db.commit()
     return event_json(db, event)
@@ -640,17 +873,8 @@ def add_organization(data: schemas.OrganizationIn, admin: User = Depends(admin_u
 @app.post("/admin/organizers", status_code=201)
 def assign_organizer(data: schemas.OrganizerIn, admin: User = Depends(admin_user),
                      db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.email == data.email))
-    if user is None:
+    """Used by version 1.0 of the app. Newer versions use the team routes."""
+    if db.scalar(select(User).where(User.email == data.email)) is None:
         raise HTTPException(404, "No account uses this e-mail")
-    find(db, Organization, data.organization_id, "Organization")
-    if db.scalar(select(Membership).where(
-            Membership.user_id == user.user_id,
-            Membership.organization_id == data.organization_id)):
-        raise HTTPException(409, "This person is already an organizer of this organization")
-    if user.role == "student":
-        user.role = "organizer"
-    db.add(Membership(user_id=user.user_id, organization_id=data.organization_id))
-    notify(db, user.user_id, "Organizer access", "You can now create and manage events.")
-    db.commit()
-    return user_json(user)
+    person = schemas.TeamMemberIn(email=data.email, access="leader")
+    return add_to_team(data.organization_id, person, admin, db)

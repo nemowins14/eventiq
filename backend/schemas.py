@@ -1,5 +1,5 @@
 """Validation: the data that each request must contain."""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
@@ -23,6 +23,11 @@ class LoginIn(EmailModel):
 class SignUpIn(EmailModel):
     name: Text(2)
     password: str = Field(min_length=8, max_length=200)
+
+
+class NewPasswordIn(BaseModel):
+    old_password: str = Field(max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
 
 
 class EventIn(BaseModel):
@@ -76,6 +81,17 @@ class OrganizationIn(BaseModel):
 
 class OrganizerIn(EmailModel):
     organization_id: int
+
+
+class TeamMemberIn(EmailModel):
+    """A person for the team. Name and password are needed only for a new account."""
+    access: Literal["leader", "organizer", "scanner"]
+    name: Text(0) = ""
+    password: str = Field(default="", max_length=200)
+
+
+class BlockIn(BaseModel):
+    blocked: bool
 
 
 class SlotSearchIn(BaseModel):

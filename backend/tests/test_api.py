@@ -39,7 +39,8 @@ def api():
 
 
 def login(api, name):
-    passwords = {"student": "Student123!", "organizer": "Organize123!", "admin": "Admin123!"}
+    passwords = {"student": "Student123!", "organizer": "Organize123!", "admin": "Admin123!",
+                 "member": "Member123!"}
     answer = api.post("/auth/login", json={"email": f"{name}@eventiq.test", "password": passwords[name]})
     return {"Authorization": "Bearer " + answer.json()["token"]}
 
@@ -197,6 +198,163 @@ def test_edit_and_cancel_event(api):
     assert api.get("/registrations/me", headers=student).json()[0]["status"] == "cancelled"
     titles = [note["title"] for note in api.get("/notifications", headers=student).json()]
     assert titles == ["Event cancelled", "Event changed", "Registration confirmed"]
+
+
+# ---------------------------------------------------------------- version 1.1
+
+
+def new_notifications(api, person):
+    return api.get("/notifications/count", headers=person).json()["new"]
+
+
+def add_member(api, by, email, access, club=1, **account):
+    return api.post(f"/organizations/{club}/team", headers=by,
+                    json={"email": email, "access": access, **account})
+
+
+def test_student_cannot_be_at_two_events_at_the_same_time(api):
+    student = login(api, "student")
+    first = published_event(api, hour=10, venue_id=1)
+    overlap = published_event(api, hour=11, venue_id=2, capacity=5)
+    after = published_event(api, hour=12, venue_id=1)
+    assert register(api, first, student).status_code == 201
+    refused = register(api, overlap, student)
+    assert refused.status_code == 409 and "at this time" in refused.json()["detail"]
+    assert register(api, after, student).status_code == 201  # starts when the first one ends
+
+
+def test_two_events_requested_at_the_same_moment(api):
+    """Even if both buttons are pressed together, only one registration is accepted."""
+    student = sign_up(api, "fast")
+    events = [published_event(api, hour=10, venue_id=1), published_event(api, hour=11, venue_id=2)]
+    with ThreadPoolExecutor(10) as pool:
+        codes = [a.status_code for a in pool.map(lambda e: register(api, e, student), events * 5)]
+    assert sorted(codes) == [201] + [409] * 9
+
+
+def test_end_event(api):
+    organizer, student = login(api, "organizer"), login(api, "student")
+    ticket, other = register(api, 1, student).json(), sign_up(api, "late")
+    unused = register(api, 1, other).json()
+    scan(api, 1, ticket["ticket_code"], organizer)
+    assert api.post("/events/1/end", headers=student).status_code == 403
+    assert api.post("/events/1/end", headers=organizer).json()["status"] == "completed"
+    assert api.post("/events/1/end", headers=organizer).status_code == 409
+    assert scan(api, 1, unused["ticket_code"], organizer).status_code == 409
+    assert register(api, 1, sign_up(api, "later")).status_code == 400
+    assert 1 not in [event["id"] for event in api.get("/events", headers=student).json()]
+    assert api.get("/notifications", headers=student).json()[0]["title"] == "How was the event?"
+    assert api.post(f"/registrations/{ticket['id']}/feedback", json={"rating": 5},
+                    headers=student).status_code == 201
+
+
+def test_feedback_is_shown_to_organizer_and_admin(api):
+    organizer, admin, student = (login(api, n) for n in ("organizer", "admin", "student"))
+    ticket = register(api, 1, student).json()
+    scan(api, 1, ticket["ticket_code"], organizer)
+    before = new_notifications(api, organizer), new_notifications(api, admin)
+    api.post(f"/registrations/{ticket['id']}/feedback", headers=student,
+             json={"rating": 4, "comment": "Very useful"})
+    assert (new_notifications(api, organizer), new_notifications(api, admin)) == (
+        before[0] + 1, before[1] + 1)
+    for person in (organizer, admin):
+        feedback = api.get("/events/1/feedback", headers=person).json()
+        assert [(f["rating"], f["comment"]) for f in feedback] == [(4, "Very useful")]
+    assert api.get("/events/1/feedback", headers=student).status_code == 403
+
+
+def test_notification_count(api):
+    student = login(api, "student")
+    assert new_notifications(api, student) == 0
+    register(api, 1, student)
+    assert new_notifications(api, student) == 1
+    api.post("/notifications/read-all", headers=student)
+    assert new_notifications(api, student) == 0
+
+
+def test_member_can_only_check_tickets(api):
+    member = login(api, "member")
+    code = register(api, 1, login(api, "student")).json()["ticket_code"]
+    assert api.get("/auth/me", headers=member).json()["can_organize"] is False
+    assert api.get("/events/mine", headers=member).json()[0]["access"] == "scanner"
+    refused = [
+        api.post("/events", json=event_data(), headers=member),
+        api.patch("/events/1", json=event_data(), headers=member),
+        api.post("/events/1/end", headers=member),
+        api.post("/events/1/cancel", headers=member),
+        api.get("/events/1/feedback", headers=member),
+        api.get("/events/1/expenses", headers=member),
+        api.get("/organizations/1/team", headers=member),
+        add_member(api, member, "student@eventiq.test", "organizer"),
+    ]
+    assert [answer.status_code for answer in refused] == [403] * len(refused)
+    assert scan(api, 1, code, member).status_code == 200
+
+
+def test_main_organizer_manages_the_team(api):
+    leader, admin = login(api, "organizer"), login(api, "admin")
+    email = "new@eventiq.test"
+    assert add_member(api, leader, email, "scanner").status_code == 400  # name and password needed
+    added = add_member(api, leader, email, "organizer", name="New Person", password="Password1!")
+    assert added.status_code == 201 and added.json()["created"]
+    answer = api.post("/auth/login", json={"email": email, "password": "Password1!"}).json()
+    person = {"Authorization": "Bearer " + answer["token"]}
+    assert answer["user"]["can_organize"]
+    assert api.post("/events", json=event_data(), headers=person).status_code == 201
+
+    # An organizer cannot manage the team, and nobody can reach another club.
+    assert add_member(api, person, "student@eventiq.test", "scanner").status_code == 403
+    assert add_member(api, leader, "student@eventiq.test", "scanner", club=2).status_code == 403
+    # Only the administrator chooses main organizers.
+    assert add_member(api, leader, email, "leader").status_code == 403
+    assert add_member(api, admin, email, "leader").status_code == 201
+    remove = f"/organizations/1/team/{added.json()['id']}/remove"
+    assert api.post(remove, headers=leader).status_code == 403
+    assert api.post(remove, headers=admin).status_code == 200
+    assert api.get("/auth/me", headers=person).json()["role"] == "student"
+    assert api.post("/events", json=event_data(days=6), headers=person).status_code == 403
+
+
+def test_admin_sees_and_blocks_accounts(api):
+    admin, student = login(api, "admin"), login(api, "student")
+    accounts = {a["email"]: a for a in api.get("/admin/users", headers=admin).json()}
+    assert set(accounts) == {f"{n}@eventiq.test" for n in ("admin", "member", "organizer", "student")}
+    assert accounts["organizer@eventiq.test"]["clubs"][0]["access"] == "leader"
+    assert api.get("/admin/users", headers=login(api, "organizer")).status_code == 403
+
+    def block(name, value):
+        return api.patch(f"/admin/users/{accounts[name + '@eventiq.test']['id']}",
+                         json={"blocked": value}, headers=admin).status_code
+
+    assert block("admin", True) == 409
+    assert block("student", True) == 200
+    assert api.get("/events", headers=student).status_code == 401
+    data = {"email": "student@eventiq.test", "password": "Student123!"}
+    assert api.post("/auth/login", json=data).status_code == 403
+    assert block("student", False) == 200
+    assert api.post("/auth/login", json=data).status_code == 200
+
+
+def test_change_own_password(api):
+    student = login(api, "student")
+    change = {"old_password": "wrong", "new_password": "Different1!"}
+    assert api.post("/auth/password", json=change, headers=student).status_code == 400
+    change["old_password"] = "Student123!"
+    assert api.post("/auth/password", json=change, headers=student).status_code == 200
+    assert api.post("/auth/login", json={"email": "student@eventiq.test",
+                                         "password": "Different1!"}).status_code == 200
+
+
+def test_upgrade_from_version_1_0(api):
+    """A database made by version 1.0 keeps its accounts and gets the new column."""
+    with db.engine.begin() as connection:
+        connection.execute(db.text("ALTER TABLE users DROP COLUMN blocked"))
+        connection.execute(db.text("UPDATE memberships SET org_role = 'organizer'"))
+    db.setup_database()
+    admin = login(api, "admin")
+    accounts = {a["email"]: a for a in api.get("/admin/users", headers=admin).json()}
+    assert len(accounts) == 4 and not accounts["student@eventiq.test"]["blocked"]
+    assert accounts["organizer@eventiq.test"]["clubs"][0]["access"] == "leader"
 
 
 def test_insights_and_free_slots(api):

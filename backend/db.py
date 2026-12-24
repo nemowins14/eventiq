@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import Request
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Integer, String,
-    UniqueConstraint, create_engine, event as sa_event,
+    UniqueConstraint, create_engine, event as sa_event, inspect, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Session, relationship
 
@@ -68,6 +68,7 @@ class User(Base):
     email = Column(String, unique=True, nullable=False)
     password_hash = Column(String, nullable=False)
     role = Column(String, default="student", nullable=False)  # student, organizer, admin
+    blocked = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=now)
 
 
@@ -79,7 +80,12 @@ class Organization(Base):
 
 
 class Membership(Base):
-    """Links an organizer to a club. Organizers manage only their own clubs."""
+    """Gives a person access to one club.
+
+    leader:    main organizer, also manages the team
+    organizer: creates events and checks tickets
+    scanner:   only checks tickets
+    """
     __tablename__ = "memberships"
     __table_args__ = (UniqueConstraint("user_id", "organization_id"),)
     membership_id = Column(Integer, primary_key=True)
@@ -107,7 +113,7 @@ class Event(Base):
     starts_at = Column(DateTime, nullable=False)
     ends_at = Column(DateTime, nullable=False)
     capacity = Column(Integer, nullable=False)
-    status = Column(String, default="pending", nullable=False)  # pending, published, rejected, cancelled
+    status = Column(String, default="pending", nullable=False)  # pending, published, completed, rejected, cancelled
 
     organization = relationship(Organization)
     venue = relationship(Venue)
@@ -179,6 +185,19 @@ def update_admin_password(db, password):
         db.commit()
 
 
+def upgrade_database():
+    """Add what is new in version 1.1 to a database that was made by version 1.0."""
+    with engine.begin() as connection:
+        columns = [column["name"] for column in inspect(connection).get_columns("users")]
+        if "blocked" in columns:
+            return
+        connection.execute(text("ALTER TABLE users ADD COLUMN blocked BOOLEAN NOT NULL DEFAULT FALSE"))
+        # The first organizer of each club becomes its main organizer.
+        connection.execute(text(
+            "UPDATE memberships SET org_role = 'leader' WHERE membership_id IN "
+            "(SELECT MIN(membership_id) FROM memberships GROUP BY organization_id)"))
+
+
 def setup_database():
     """Create the tables. The first time, also add demonstration data.
 
@@ -187,6 +206,7 @@ def setup_database():
     """
     admin_password = os.getenv("EVENTIQ_ADMIN_PASSWORD")
     Base.metadata.create_all(engine)
+    upgrade_database()
     with Session(engine) as db:
         if db.query(User).first():
             update_admin_password(db, admin_password)
@@ -196,6 +216,8 @@ def setup_database():
                        password_hash=hash_password("Student123!"))
         organizer = User(name="Demo Organizer", email="organizer@eventiq.test",
                          password_hash=hash_password("Organize123!"), role="organizer")
+        member = User(name="Demo Member", email="member@eventiq.test",
+                      password_hash=hash_password("Member123!"), role="organizer")
         admin = User(name="Administrator", email="admin@eventiq.test",
                      password_hash=hash_password(admin_password or "Admin123!"), role="admin")
         club = Organization(name="Technology Club", description="Workshops and technical talks")
@@ -204,11 +226,13 @@ def setup_database():
         lab = Venue(name="Lab 1", building="IT Building", capacity=30)
         db.add_all([admin, club, career, hall, lab])
         if not admin_password:
-            db.add_all([student, organizer])
+            db.add_all([student, organizer, member])
         db.flush()  # gives every row its ID
 
         if not admin_password:
-            db.add(Membership(user_id=organizer.user_id, organization_id=club.organization_id))
+            for person, access in ((organizer, "leader"), (member, "scanner")):
+                db.add(Membership(user_id=person.user_id, org_role=access,
+                                  organization_id=club.organization_id))
 
         def demo_event(title, category, days, venue, capacity, status):
             start = now().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=days)

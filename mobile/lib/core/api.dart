@@ -32,6 +32,15 @@ class EventApi {
   String? token;
   Json? user;
 
+  /// Called when the server no longer accepts this session, for example after blocking.
+  void Function(String message)? onSessionEnd;
+
+  /// One client for all requests keeps the connection open, which is much faster.
+  final client = http.Client();
+
+  /// The last answers, so a page can show them at once while it loads new ones.
+  final cache = <String, dynamic>{};
+
   /// The Android emulator uses 10.0.2.2 to reach the computer it runs on.
   static String defaultAddress() {
     if (isOnlineVersion) return onlineServer;
@@ -57,12 +66,19 @@ class EventApi {
       if (token != null) request.headers['Authorization'] = 'Bearer $token';
       if (body != null) request.body = jsonEncode(body);
 
-      final response = await http.Response.fromStream(await request.send().timeout(waitingTime));
+      final response = await http.Response.fromStream(
+        await client.send(request).timeout(waitingTime),
+      );
       final data = jsonDecode(utf8.decode(response.bodyBytes));
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         // The server explains the problem in "detail".
-        throw ApiException(errorText(data), response.statusCode);
+        final message = errorText(data);
+        if (response.statusCode == 401 && token != null) {
+          await logout();
+          onSessionEnd?.call(message);
+        }
+        throw ApiException(message, response.statusCode);
       }
       return data;
     } on ApiException {
@@ -99,6 +115,7 @@ class EventApi {
   }
 
   Future<void> saveSession(dynamic data) async {
+    cache.clear();
     token = data['token'];
     user = data['user'];
     final storage = await SharedPreferences.getInstance();
@@ -109,6 +126,7 @@ class EventApi {
   Future<void> logout() async {
     token = null;
     user = null;
+    cache.clear();
     final storage = await SharedPreferences.getInstance();
     await storage.remove('token');
     await storage.remove('user');
@@ -125,13 +143,17 @@ class EventApi {
     }
   }
 
-  /// Log out if the server no longer accepts the saved token.
+  /// Check the saved session and get the latest role of the user.
+  /// Without a session this only wakes up the server, so the login is faster.
   Future<void> validateSession() async {
-    if (token == null) return;
     try {
-      user = await get('/auth/me');
-    } on ApiException catch (error) {
-      if (error.status == 401) await logout();
+      if (token == null) {
+        await get('/health');
+      } else {
+        user = await get('/auth/me');
+      }
+    } on ApiException {
+      // No connection, or the session has ended (see onSessionEnd).
     }
   }
 

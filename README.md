@@ -21,8 +21,9 @@ EventIQ/
         ├── core/styles.dart    colours and shared widgets
         ├── ui/auth.dart        login, sign-up, server address
         ├── ui/student.dart     discover, tickets, feedback, profile
-        ├── ui/organizer.dart   events, check-in, tasks, insights
-        └── ui/admin.dart       approvals, venues, organizations
+        ├── ui/organizer.dart   events, check-in, feedback, tasks, insights
+        ├── ui/team.dart        who can manage a club or check tickets
+        └── ui/admin.dart       approvals, accounts, venues, organizations
 ```
 
 You need two terminals: one for the server and one for the app.
@@ -74,10 +75,21 @@ Tap a demo account on the login screen, then **Log in**.
 | Role | E-mail | Password |
 |---|---|---|
 | Student | student@eventiq.test | Student123! |
-| Organizer | organizer@eventiq.test | Organize123! |
+| Main organizer | organizer@eventiq.test | Organize123! |
+| Ticket checker | member@eventiq.test | Member123! |
 | Admin | admin@eventiq.test | Admin123! |
 
 These accounts exist only on your own computer, not in the online version.
+
+## Who can do what
+
+| Access | Allowed |
+|---|---|
+| Student | Register, tickets, feedback |
+| Ticket checker | Also scans tickets of one club |
+| Organizer | Also creates, edits and ends events, and reads feedback |
+| Main organizer | Also adds people to the team and chooses their access |
+| Administrator | Everything: approvals, venues, all accounts and blocking |
 
 ## Server address
 

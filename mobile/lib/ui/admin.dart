@@ -1,8 +1,9 @@
-// Screen for administrators: approvals, venues, organizations and organizers.
+// Screens for administrators: approvals, accounts, venues and organizations.
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/styles.dart';
+import 'team.dart';
 
 class AdminPage extends StatelessWidget {
   const AdminPage({super.key});
@@ -18,6 +19,7 @@ class AdminPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DataView<List<List<Json>>>(
+      name: 'admin',
       load: load,
       builder: (data, reload) {
         final [events, venues, organizations] = data;
@@ -30,6 +32,15 @@ class AdminPage extends StatelessWidget {
         }
 
         return [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.manage_accounts_outlined, color: ocean),
+              title: const Text('Accounts'),
+              subtitle: const Text('See all e-mails, block people or remove access'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => openPage(context, const AccountsPage()),
+            ),
+          ),
           const Heading('Event approval queue'),
           if (pending.isEmpty) const EmptyNote('No events are waiting for approval.'),
           for (final event in pending)
@@ -101,69 +112,117 @@ class AdminPage extends StatelessWidget {
               });
             },
           ),
+          const Text('Tap an organization to manage its team.', style: TextStyle(color: muted)),
           for (final organization in organizations)
             ListTile(
               title: Text(organization['name']),
               subtitle: Text(organization['description']),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => openPage(context, TeamPage(organization)),
             ),
-
-          const Heading('Organizers'),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.manage_accounts_outlined),
-            label: const Text('Assign an organizer'),
-            onPressed: () async {
-              final organizer = await askOrganizer(context, organizations);
-              if (organizer == null) return;
-              await run('/admin/organizers', 'Organizer access given', organizer);
-            },
-          ),
         ];
       },
     );
   }
 }
 
-/// Ask for the e-mail of a registered user and the organization to manage.
-Future<Json?> askOrganizer(BuildContext context, List<Json> organizations) {
-  if (organizations.isEmpty) {
-    showMessage('Add an organization first', error: true);
-    return Future.value();
+// ---------------------------------------------------------------- Accounts
+
+class AccountsPage extends StatefulWidget {
+  const AccountsPage({super.key});
+
+  @override
+  State<AccountsPage> createState() => _AccountsPageState();
+}
+
+class _AccountsPageState extends State<AccountsPage> {
+  String search = '';
+
+  Future<void> setBlocked(Json user, bool blocked, Future<void> Function() reload) async {
+    if (blocked) {
+      final sure = await confirm(
+        context,
+        'Block ${user['name']}?',
+        'This person is logged out now and cannot log in until you unblock the account.',
+        'Block',
+      );
+      if (!sure) return;
+    }
+    await attempt(
+      () => EventApi.instance.patch('/admin/users/${user['id']}', {'blocked': blocked}),
+      blocked ? 'Account blocked' : 'Account unblocked',
+    );
+    await reload();
   }
-  var email = '';
-  int organizationId = organizations.first['id'];
-  return showDialog<Json>(
-    context: context,
-    builder: (dialog) => AlertDialog(
-      title: const Text('Assign an organizer'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'E-mail of a registered user'),
-            onChanged: (text) => email = text.trim(),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<int>(
-            initialValue: organizationId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Organization'),
-            items: [
-              for (final organization in organizations)
-                DropdownMenuItem(value: organization['id'], child: Text(organization['name'])),
-            ],
-            onChanged: (value) => organizationId = value!,
-          ),
-        ],
+
+  Future<void> removeAccess(Json user, Json club, Future<void> Function() reload) async {
+    await attempt(
+      () => EventApi.instance.post('/organizations/${club['id']}/team/${user['id']}/remove'),
+      'Access to ${club['name']} removed',
+    );
+    await reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Accounts')),
+      body: DataView<List<Json>>(
+        name: 'accounts',
+        load: () => EventApi.instance.getList('/admin/users'),
+        builder: (users, reload) {
+          final found = users
+              .where((user) => '${user['email']} ${user['name']}'.toLowerCase().contains(search))
+              .toList();
+          return [
+            TextField(
+              decoration: const InputDecoration(
+                hintText: 'Search by e-mail or name',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onChanged: (text) => setState(() => search = text.toLowerCase()),
+            ),
+            EmptyNote('${found.length} of ${users.length} accounts'),
+            for (final user in found) accountCard(user, reload),
+          ];
+        },
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
-        FilledButton(
-          onPressed: () =>
-              Navigator.pop(dialog, {'email': email, 'organization_id': organizationId}),
-          child: const Text('Save'),
-        ),
-      ],
-    ),
-  );
+    );
+  }
+
+  Widget accountCard(Json user, Future<void> Function() reload) {
+    final clubs = [
+      for (final club in user['clubs']) '${accessNames[club['access']]} in ${club['name']}',
+    ];
+    final role = user['role'] == 'admin' ? 'Administrator' : 'Student';
+    return Card(
+      child: ListTile(
+        title: Text(user['email']),
+        subtitle: Text('${user['name']}\n${clubs.isEmpty ? role : clubs.join('\n')}'),
+        trailing: user['role'] == 'admin'
+            ? null
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (user['blocked']) const StatusLabel('blocked'),
+                  PopupMenuButton<VoidCallback>(
+                    tooltip: 'Change account',
+                    onSelected: (action) => action(),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: () => setBlocked(user, !user['blocked'], reload),
+                        child: Text(user['blocked'] ? 'Unblock' : 'Block'),
+                      ),
+                      for (final club in user['clubs'])
+                        PopupMenuItem(
+                          value: () => removeAccess(user, club, reload),
+                          child: Text('Remove access to ${club['name']}'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
 }

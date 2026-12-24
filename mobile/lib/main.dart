@@ -1,4 +1,6 @@
 // Starts the app and shows the menu that belongs to the user's role.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'core/api.dart';
@@ -18,6 +20,7 @@ class EventIQApp extends StatefulWidget {
 }
 
 class _EventIQAppState extends State<EventIQApp> {
+  final navigatorKey = GlobalKey<NavigatorState>();
   bool ready = false;
 
   @override
@@ -26,11 +29,18 @@ class _EventIQAppState extends State<EventIQApp> {
     start();
   }
 
-  /// Load the saved session and ask the server if it is still valid.
   Future<void> start() async {
-    await EventApi.instance.load();
-    await EventApi.instance.validateSession();
+    final api = EventApi.instance;
+    api.onSessionEnd = (message) {
+      showMessage(message, error: true);
+      navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      if (mounted) setState(() {});
+    };
+    await api.load();
     if (mounted) setState(() => ready = true);
+    // Open the app at once and check the session in the background.
+    await api.validateSession();
+    if (mounted) setState(() {});
   }
 
   Future<void> logout() async {
@@ -51,6 +61,7 @@ class _EventIQAppState extends State<EventIQApp> {
       debugShowCheckedModeBanner: false,
       theme: eventTheme(),
       scaffoldMessengerKey: messengerKey,
+      navigatorKey: navigatorKey,
       home: firstPage(),
     );
   }
@@ -72,24 +83,67 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int selected = 0;
+  int news = 0; // the number on the bell
+  Timer? timer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    countNews();
+    timer = Timer.periodic(const Duration(seconds: 30), (_) => countNews());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    timer?.cancel();
+    super.dispose();
+  }
+
+  /// Check again when the user comes back to the app.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) countNews();
+  }
+
+  Future<void> countNews() async {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return; // app is in the background
+    try {
+      final result = await EventApi.instance.get('/notifications/count');
+      if (mounted && result['new'] != news) setState(() => news = result['new']);
+    } on ApiException {
+      // Try again in 30 seconds.
+    }
+  }
+
+  Future<void> openNews() async {
+    setState(() => news = 0);
+    await openPage(context, const NotificationsPage());
+    await countNews();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final role = EventApi.instance.user?['role'];
-    final isAdmin = role == 'admin';
-    final isStaff = isAdmin || role == 'organizer';
+    final user = EventApi.instance.user ?? {};
+    final isAdmin = user['role'] == 'admin';
+    final isStaff = isAdmin || user['role'] == 'organizer';
+    final canOrganize = user['can_organize'] ?? isStaff; // false for ticket checkers
 
     // The server checks the role again, so this list is only for convenience.
     final tabs = [
       const MenuTab('Discover', Icons.explore_outlined, DiscoverPage()),
       const MenuTab('My tickets', Icons.confirmation_num_outlined, TicketsPage()),
       if (isStaff) const MenuTab('Organize', Icons.event_note_outlined, OrganizerPage()),
-      if (isStaff) const MenuTab('Insights', Icons.insights_outlined, InsightsPage()),
+      if (canOrganize) const MenuTab('Insights', Icons.insights_outlined, InsightsPage()),
       if (isAdmin) const MenuTab('Admin', Icons.admin_panel_settings_outlined, AdminPage()),
       MenuTab('Profile', Icons.person_outline, ProfilePage(onLogout: widget.onLogout)),
     ];
+
+    if (selected >= tabs.length) selected = 0; // the access was changed
 
     return Scaffold(
       appBar: AppBar(
@@ -97,15 +151,22 @@ class _HomePageState extends State<HomePage> {
         actions: [
           IconButton(
             tooltip: 'Notifications',
-            icon: const Icon(Icons.notifications_none),
-            onPressed: () => openPage(context, const NotificationsPage()),
+            icon: Badge(
+              isLabelVisible: news > 0,
+              label: Text(news > 9 ? '9+' : '$news'),
+              child: const Icon(Icons.notifications_none),
+            ),
+            onPressed: openNews,
           ),
         ],
       ),
       body: tabs[selected].page,
       bottomNavigationBar: NavigationBar(
         selectedIndex: selected,
-        onDestinationSelected: (index) => setState(() => selected = index),
+        onDestinationSelected: (index) {
+          setState(() => selected = index);
+          countNews();
+        },
         destinations: [
           for (final tab in tabs) NavigationDestination(icon: Icon(tab.icon), label: tab.title),
         ],

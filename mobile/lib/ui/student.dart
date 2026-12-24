@@ -25,6 +25,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   @override
   Widget build(BuildContext context) {
     return DataView<List<Json>>(
+      name: 'events',
       load: () => EventApi.instance.getList('/events'),
       builder: (events, reload) {
         final found = events.where(matches).toList();
@@ -167,6 +168,7 @@ class TicketsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DataView<List<Json>>(
+      name: 'tickets',
       load: () => EventApi.instance.getList('/registrations/me'),
       builder: (tickets, reload) => [
         const Heading('My tickets'),
@@ -178,6 +180,7 @@ class TicketsPage extends StatelessWidget {
 
   Widget ticketCard(BuildContext context, Json ticket, Future<void> Function() reload) {
     final checkedIn = ticket['checked_in_at'] != null;
+    final open = ticket['event_status'] == 'published';
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Column(
@@ -185,18 +188,20 @@ class TicketsPage extends StatelessWidget {
           ListTile(
             title: Text(ticket['event_title'], style: const TextStyle(fontWeight: FontWeight.w700)),
             subtitle: Text('${dateText(ticket['starts_at'])}\n${ticket['venue_name']}'),
-            trailing: StatusLabel(ticket['status']),
+            trailing: StatusLabel(
+              ticket['event_status'] == 'completed' ? 'completed' : ticket['status'],
+            ),
           ),
           OverflowBar(
             alignment: MainAxisAlignment.end,
             children: [
-              if (ticket['status'] == 'confirmed' && !checkedIn)
+              if (ticket['status'] == 'confirmed' && !checkedIn && open)
                 TextButton.icon(
                   onPressed: () => showTicket(context, ticket),
                   icon: const Icon(Icons.qr_code),
                   label: const Text('Show QR ticket'),
                 ),
-              if (ticket['status'] != 'cancelled' && !checkedIn)
+              if (ticket['status'] != 'cancelled' && !checkedIn && open)
                 TextButton(
                   onPressed: () => cancel(context, ticket, reload),
                   child: const Text('Cancel'),
@@ -260,6 +265,8 @@ void showFeedbackDialog(BuildContext context, Json ticket) {
                   ),
               ],
             ),
+            const Text('The organizers see your rating and comment without your name.'),
+            const SizedBox(height: 12),
             TextField(
               decoration: const InputDecoration(labelText: 'Comment (optional)'),
               onChanged: (text) => comment = text,
@@ -292,27 +299,33 @@ void showFeedbackDialog(BuildContext context, Json ticket) {
 class NotificationsPage extends StatelessWidget {
   const NotificationsPage({super.key});
 
+  /// Opening this page marks everything as read. New ones stay highlighted this time.
+  Future<List<Json>> load() async {
+    final notes = await EventApi.instance.getList('/notifications');
+    if (notes.any((note) => !note['seen'])) {
+      await EventApi.instance.post('/notifications/read-all');
+    }
+    return notes;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Notifications')),
       body: DataView<List<Json>>(
-        load: () => EventApi.instance.getList('/notifications'),
-        builder: (notes, reload) => [
+        load: load,
+        builder: (notes, _) => [
           if (notes.isEmpty) const EmptyNote('No notifications yet.'),
           for (final note in notes)
             Card(
+              color: note['seen'] ? null : pale,
               child: ListTile(
                 leading: Icon(
                   note['seen'] ? Icons.notifications_none : Icons.notifications_active,
                   color: ocean,
                 ),
                 title: Text(note['title']),
-                subtitle: Text(note['message']),
-                onTap: () async {
-                  await attempt(() => EventApi.instance.post('/notifications/${note['id']}/read'));
-                  await reload();
-                },
+                subtitle: Text('${note['message']}\n${dateText(note['created_at'])}'),
               ),
             ),
         ],
@@ -326,6 +339,21 @@ class NotificationsPage extends StatelessWidget {
 class ProfilePage extends StatelessWidget {
   final Future<void> Function() onLogout;
   const ProfilePage({required this.onLogout, super.key});
+
+  Future<void> changePassword(BuildContext context) async {
+    final values = await askTexts(context, 'Change password', [
+      'Current password',
+      'New password (8+ characters)',
+    ]);
+    if (values == null) return;
+    await attempt(
+      () => EventApi.instance.post('/auth/password', {
+        'old_password': values[0],
+        'new_password': values[1],
+      }),
+      'Password changed',
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -344,6 +372,12 @@ class ProfilePage extends StatelessWidget {
             icon: const Icon(Icons.settings_ethernet),
             label: const Text('Backend address'),
           ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => changePassword(context),
+          icon: const Icon(Icons.lock_outline),
+          label: const Text('Change password'),
+        ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: onLogout,

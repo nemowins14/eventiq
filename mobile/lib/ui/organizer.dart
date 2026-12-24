@@ -1,4 +1,5 @@
-// Screens for organizers: events, event form, event management, scanner, insights.
+// Screens for organizers and ticket checkers: events, event form, event management,
+// scanner and insights.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -6,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../core/api.dart';
 import '../core/styles.dart';
 import 'student.dart';
+import 'team.dart';
 
 // ---------------------------------------------------------------- Organize
 
@@ -14,19 +16,36 @@ class OrganizerPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final canOrganize = EventApi.instance.user?['can_organize'] ?? true;
     return DataView<List<Json>>(
+      name: 'my events',
       load: () => EventApi.instance.getList('/events/mine'),
       builder: (events, reload) => [
-        FilledButton.icon(
-          onPressed: () async {
-            await openPage(context, const EventFormPage());
-            reload();
-          },
-          icon: const Icon(Icons.add),
-          label: const Text('New event'),
-        ),
-        const Heading('Manage events'),
-        if (events.isEmpty) const EmptyNote('No events yet. Create your first event.'),
+        if (canOrganize)
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () async {
+                    await openPage(context, const EventFormPage());
+                    reload();
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('New event'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => openPage(context, const MyTeamsPage()),
+                  icon: const Icon(Icons.groups_outlined),
+                  label: const Text('My team'),
+                ),
+              ),
+            ],
+          ),
+        Heading(canOrganize ? 'Manage events' : 'Check tickets'),
+        if (events.isEmpty) const EmptyNote('No events yet.'),
         for (final event in events)
           EventCard(
             event,
@@ -91,6 +110,7 @@ class _EventFormPageState extends State<EventFormPage> {
       EventApi.instance.getList('/organizations'),
       EventApi.instance.getList('/venues'),
     ]);
+    choices[0].removeWhere((club) => club['access'] == 'scanner'); // only checks tickets
     if (choices[0].isNotEmpty) organizationId ??= choices[0].first['id'];
     return choices;
   }
@@ -230,15 +250,22 @@ class ManageEventPage extends StatelessWidget {
   String get path => '/events/$eventId';
 
   /// Load everything the page needs at the same time.
-  Future<List<dynamic>> load() {
+  /// Ticket checkers get only the first three.
+  Future<List<dynamic>> load() async {
     final api = EventApi.instance;
-    return Future.wait<dynamic>([
+    final basic = Future.wait<dynamic>([
       api.get(path),
       api.get('$path/insights'),
-      api.getList('$path/tasks'),
-      api.get('$path/expenses'),
       api.getList('$path/attendees'),
     ]);
+    final [event, numbers, attendees] = await basic;
+    if (event['access'] == 'scanner') return [event, numbers, attendees, null, null, null];
+    final more = await Future.wait<dynamic>([
+      api.getList('$path/tasks'),
+      api.get('$path/expenses'),
+      api.getList('$path/feedback'),
+    ]);
+    return [event, numbers, attendees, ...more];
   }
 
   @override
@@ -246,9 +273,11 @@ class ManageEventPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Event management')),
       body: DataView<List<dynamic>>(
+        name: path,
         load: load,
         builder: (data, reload) {
-          final [event, numbers, tasks, expenses, attendees] = data;
+          final [event, numbers, attendees, tasks, expenses, feedback] = data;
+          final canEdit = event['access'] != 'scanner';
           final active = event['status'] == 'pending' || event['status'] == 'published';
           return [
             Text(
@@ -262,10 +291,14 @@ class ManageEventPage extends StatelessWidget {
             const SizedBox(height: 8),
             ...dashboard(numbers),
             if (event['status'] == 'published') ...checkInButtons(context, reload),
-            ...taskList(context, tasks, reload),
-            ...expenseList(context, expenses, reload),
+            if (canEdit) ...[
+              if (event['status'] == 'published') endButton(context, reload),
+              ...feedbackList(feedback),
+              ...taskList(context, tasks, reload),
+              ...expenseList(context, expenses, reload),
+            ],
             ...attendeeList(attendees),
-            if (active) ...eventActions(context, event, reload),
+            if (canEdit && active) ...eventActions(context, event, reload),
           ];
         },
       ),
@@ -334,6 +367,45 @@ class ManageEventPage extends StatelessWidget {
           ),
         ],
       ),
+    ];
+  }
+
+  // ------------------------------ end the event and feedback
+
+  Widget endButton(BuildContext context, Future<void> Function() reload) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: OutlinedButton.icon(
+        onPressed: () async {
+          final sure = await confirm(
+            context,
+            'End this event?',
+            'Registration and check-in will close, and attendees will be asked for feedback. '
+                'This cannot be undone.',
+            'End event',
+          );
+          if (!sure) return;
+          await attempt(() => EventApi.instance.post('$path/end'), 'The event has ended');
+          await reload();
+        },
+        icon: const Icon(Icons.flag_outlined),
+        label: const Text('End event'),
+      ),
+    );
+  }
+
+  List<Widget> feedbackList(List<Json> feedback) {
+    return [
+      const Heading('Feedback'),
+      if (feedback.isEmpty) const EmptyNote('No feedback yet.'),
+      for (final item in feedback)
+        Card(
+          child: ListTile(
+            title: Align(alignment: Alignment.centerLeft, child: Stars(item['rating'])),
+            subtitle: Text(item['comment'] == '' ? 'No comment' : item['comment']),
+            trailing: Text(dateText(item['created_at']).split(',').first),
+          ),
+        ),
     ];
   }
 
@@ -506,6 +578,7 @@ class _InsightsPageState extends State<InsightsPage> {
   @override
   Widget build(BuildContext context) {
     return DataView<List<dynamic>>(
+      name: 'insights',
       load: () => Future.wait<dynamic>([
         EventApi.instance.get('/insights/overview'),
         EventApi.instance.get('/insights/attendance-forecast'),
