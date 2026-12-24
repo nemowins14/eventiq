@@ -37,7 +37,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ),
             onChanged: (text) => setState(() => search = text),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 24),
           if (found.isEmpty) const EmptyNote('No events found.'),
           for (final event in found)
             EventCard(
@@ -60,18 +60,91 @@ class EventCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: PressCard(
         onTap: onTap,
-        contentPadding: const EdgeInsets.all(16),
-        title: Text(event['title'], style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(
-          '${event['category']}  •  ${event['organization_name']}\n'
-          '${dateText(event['starts_at'])}\n'
-          '${event['venue_name']}  •  ${event['places_left']} of ${event['capacity']} seats left',
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CategoryIcon(event['category']),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(event['title'], style: cardTitle),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${event['category']}  •  ${event['organization_name']}',
+                          style: quietText,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              detail(Icons.schedule_outlined, dateText(event['starts_at']), strong: true),
+              const SizedBox(height: 8),
+              detail(
+                Icons.place_outlined,
+                '${event['venue_name']}  •  '
+                '${event['places_left']} of ${event['capacity']} seats left',
+              ),
+              const SizedBox(height: 16),
+              StatusLabel(event['status']),
+            ],
+          ),
         ),
-        trailing: StatusLabel(event['status']),
+      ),
+    );
+  }
+
+  Widget detail(IconData icon, String text, {bool strong = false}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 20, color: navy),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: strong ? quietText.copyWith(color: ink, fontWeight: FontWeight.w600) : quietText,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A picture for the category, because events have no photos. Decoration only.
+class CategoryIcon extends StatelessWidget {
+  final String category;
+  const CategoryIcon(this.category, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final name = category.toLowerCase();
+    final icon = switch (name) {
+      _ when name.contains('workshop') => Icons.handyman_outlined,
+      _ when name.contains('seminar') || name.contains('talk') => Icons.mic_none_outlined,
+      _ when name.contains('career') => Icons.work_outline,
+      _ when name.contains('club') || name.contains('social') => Icons.groups_outlined,
+      _ when name.contains('compet') => Icons.emoji_events_outlined,
+      _ => Icons.event_outlined,
+    };
+    return ExcludeSemantics(
+      child: Container(
+        width: 56,
+        height: 56,
+        decoration: BoxDecoration(color: navy, borderRadius: BorderRadius.circular(corner)),
+        child: Icon(icon, size: 28, color: sky),
       ),
     );
   }

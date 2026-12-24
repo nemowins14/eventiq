@@ -5,23 +5,179 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 
-const ink = Color(0xFF143C53);
-const ocean = Color(0xFF087F7A);
-const pale = Color(0xFFE2F2F0);
-const muted = Color(0xFF5F6F7A);
-const danger = Color(0xFFB3403A);
+// ---------------------------------------------------------------- colours
+
+const navy = Color(0xFF001871); // headers and main buttons
+const sky = Color(0xFF00A9E0); // selected, active and progress. Put navy on it, never white
+const orange = Color(0xFFED8B00); // small highlights only. Put ink on it, never white
+const mist = Color(0xFFF6F7FB); // screen background
+const ink = Color(0xFF1D1D1B); // main text
+const slate = Color(0xFF54597A); // secondary text
+const success = Color(0xFF1E7A46);
+const danger = Color(0xFFB3261E);
+const line = Color(0xFFDFE3F0); // quiet borders
+const skyTint = Color(0xFFE3F5FC); // soft background behind navy icons
+
+// Names from the first design. They disappear when the last screens are restyled.
+const ocean = navy;
+const pale = skyTint;
+const muted = slate;
+
+// ---------------------------------------------------------------- shapes and text
+
+const corner = 16.0;
+
+/// Soft shadow with a little navy in it.
+const softShadow = [
+  BoxShadow(color: Color(0x14001871), blurRadius: 24, offset: Offset(0, 8)),
+  BoxShadow(color: Color(0x0A001871), blurRadius: 4, offset: Offset(0, 1)),
+];
+
+const cardTitle = TextStyle(fontSize: 18, height: 1.3, fontWeight: FontWeight.w700, color: ink);
+const quietText = TextStyle(fontSize: 14, height: 1.45, color: slate);
+
+// ---------------------------------------------------------------- theme
 
 ThemeData eventTheme() {
+  final colors = ColorScheme.fromSeed(seedColor: navy).copyWith(
+    primary: navy,
+    onPrimary: Colors.white,
+    secondary: sky,
+    onSecondary: navy,
+    secondaryContainer: skyTint,
+    onSecondaryContainer: navy,
+    tertiary: orange,
+    onTertiary: ink,
+    error: danger,
+    onError: Colors.white,
+    surface: Colors.white,
+    onSurface: ink,
+    onSurfaceVariant: slate,
+    outline: slate,
+    outlineVariant: line,
+    surfaceTint: Colors.transparent,
+  );
+  OutlineInputBorder border(Color color, [double width = 1]) => OutlineInputBorder(
+    borderRadius: BorderRadius.circular(corner),
+    borderSide: BorderSide(color: color, width: width),
+  );
+
   return ThemeData(
-    colorScheme: ColorScheme.fromSeed(seedColor: ocean),
-    scaffoldBackgroundColor: const Color(0xFFF6F8F9),
-    inputDecorationTheme: const InputDecorationTheme(
-      border: OutlineInputBorder(),
+    colorScheme: colors,
+    scaffoldBackgroundColor: mist,
+    appBarTheme: const AppBarTheme(
+      backgroundColor: navy,
+      foregroundColor: Colors.white,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      toolbarHeight: 72,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(HeaderArt.radius)),
+      ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: Colors.white,
+      indicatorColor: sky,
+      elevation: 8,
+      shadowColor: navy,
+      iconTheme: WidgetStateProperty.resolveWith(
+        (states) => IconThemeData(color: states.contains(WidgetState.selected) ? navy : slate),
+      ),
+      labelTextStyle: WidgetStateProperty.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        return TextStyle(
+          fontSize: 12,
+          color: selected ? navy : slate,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        );
+      }),
+    ),
+    badgeTheme: const BadgeThemeData(
+      backgroundColor: orange,
+      textColor: ink,
+      textStyle: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: Colors.white,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      prefixIconColor: slate,
+      hintStyle: const TextStyle(color: slate),
+      labelStyle: const TextStyle(color: slate),
+      border: border(line),
+      enabledBorder: border(line),
+      focusedBorder: border(sky, 2),
+      errorBorder: border(danger),
+      focusedErrorBorder: border(danger, 2),
     ),
-    cardTheme: const CardThemeData(color: Colors.white, elevation: 1),
+    cardTheme: CardThemeData(
+      color: Colors.white,
+      elevation: 1,
+      shadowColor: navy.withValues(alpha: 0.3),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(corner)),
+    ),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: sky),
   );
+}
+
+/// Faint circuit lines in the navy header. Decoration only.
+class HeaderArt extends StatelessWidget {
+  static const radius = 24.0;
+  const HeaderArt({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const ExcludeSemantics(
+      child: ClipRRect(
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(radius)),
+        child: CustomPaint(painter: CircuitPainter(), size: Size.infinite),
+      ),
+    );
+  }
+}
+
+class CircuitPainter extends CustomPainter {
+  const CircuitPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final wire = Paint()
+      ..color = sky.withValues(alpha: 0.28)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final node = Paint()..color = sky.withValues(alpha: 0.45);
+
+    // Each wire runs along the bottom, bends once and ends in a small node.
+    void draw(double startX, double startY, double run, double rise, double end) {
+      final bend = Offset(startX + run, startY);
+      final top = bend + Offset(rise.abs(), -rise);
+      final last = top + Offset(end, 0);
+      canvas.drawPath(
+        Path()
+          ..moveTo(startX, startY)
+          ..lineTo(bend.dx, bend.dy)
+          ..lineTo(top.dx, top.dy)
+          ..lineTo(last.dx, last.dy),
+        wire,
+      );
+      canvas.drawCircle(last, 3, node);
+    }
+
+    final h = size.height;
+    draw(-8, h - 14, 40, 22, 34);
+    draw(-8, h - 30, 18, 18, 22);
+    draw(24, h + 4, 34, 18, 40);
+    // The same pattern, mirrored on the other side.
+    canvas.save();
+    canvas.translate(size.width, 0);
+    canvas.scale(-1, 1);
+    draw(-8, h - 10, 64, 14, 40);
+    draw(24, h + 4, 70, 20, 28);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(CircuitPainter oldDelegate) => false;
 }
 
 // ---------------------------------------------------------------- messages
@@ -32,7 +188,7 @@ final messengerKey = GlobalKey<ScaffoldMessengerState>();
 void showMessage(String text, {bool error = false}) {
   messengerKey.currentState
     ?..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), backgroundColor: error ? danger : ink));
+    ..showSnackBar(SnackBar(content: Text(text), backgroundColor: error ? danger : navy));
 }
 
 /// Run an action. Show the success message, or the reason why it failed.
@@ -271,21 +427,72 @@ class StatusLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = switch (status) {
-      'published' || 'confirmed' => ocean,
-      'completed' => ink,
-      'pending' || 'waitlist' => const Color(0xFF8A5A00),
-      _ => danger,
+    // Colour is never the only sign: every status also has an icon and its name.
+    final (color, icon) = switch (status) {
+      'published' || 'confirmed' => (success, Icons.check_circle_outline),
+      'completed' => (navy, Icons.flag_outlined),
+      'pending' || 'waitlist' => (slate, Icons.hourglass_empty_outlined),
+      _ => (danger, Icons.block_outlined),
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(24),
       ),
-      child: Text(
-        status,
-        style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              status,
+              style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A white card that shrinks a little while it is pressed.
+class PressCard extends StatefulWidget {
+  final VoidCallback onTap;
+  final Widget child;
+  const PressCard({required this.onTap, required this.child, super.key});
+
+  @override
+  State<PressCard> createState() => _PressCardState();
+}
+
+class _PressCardState extends State<PressCard> {
+  bool pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context); // the reduced-motion setting
+    return AnimatedScale(
+      scale: pressed && !still ? 0.98 : 1,
+      duration: still ? Duration.zero : const Duration(milliseconds: 120),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(corner),
+          boxShadow: softShadow,
+        ),
+        child: Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(corner),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.onTap,
+            onHighlightChanged: (value) => setState(() => pressed = value),
+            splashColor: sky.withValues(alpha: 0.12),
+            highlightColor: sky.withValues(alpha: 0.06),
+            child: widget.child,
+          ),
+        ),
       ),
     );
   }
