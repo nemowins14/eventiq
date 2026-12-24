@@ -10,7 +10,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Session, relationship
 
-from security import hash_password
+from security import check_password, hash_password
 
 # ---------------------------------------------------------------- connection
 
@@ -171,6 +171,14 @@ class Notification(Base):
 # ---------------------------------------------------------------- demo data
 
 
+def update_admin_password(db, password):
+    """If EVENTIQ_ADMIN_PASSWORD was changed, use the new password from now on."""
+    admin = db.query(User).filter_by(email="admin@eventiq.test").first()
+    if password and admin and not check_password(password, admin.password_hash):
+        admin.password_hash = hash_password(password)
+        db.commit()
+
+
 def setup_database():
     """Create the tables. The first time, also add demonstration data.
 
@@ -181,6 +189,7 @@ def setup_database():
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         if db.query(User).first():
+            update_admin_password(db, admin_password)
             return
 
         student = User(name="Demo Student", email="student@eventiq.test",

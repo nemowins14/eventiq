@@ -113,6 +113,7 @@ Every push to `main` runs `.github/workflows/publish.yml`. It tests the server, 
 Android and Windows apps, and publishes the download page in `site/`.
 The online server is described in `render.yaml`. It has no demo accounts. Its administrator is
 `admin@eventiq.test`, and the password is in the Render dashboard (EVENTIQ_ADMIN_PASSWORD).
+To change it, edit that value and choose Save, rebuild and deploy.
 
 ## Tests
 

@@ -225,6 +225,12 @@ def test_public_server_has_no_demo_accounts(api, monkeypatch):
     assert try_login("admin", "private-password") == 200
     assert try_login("admin", "Admin123!") == 401
     assert try_login("student", "Student123!") == 401
+
+    # Changing the setting and starting again changes the password.
+    monkeypatch.setenv("EVENTIQ_ADMIN_PASSWORD", "my-new-password")
+    db.setup_database()
+    assert try_login("admin", "my-new-password") == 200
+    assert try_login("admin", "private-password") == 401
     assert try_login("organizer", "Organize123!") == 401
 
 
