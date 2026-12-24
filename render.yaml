@@ -1,0 +1,30 @@
+# Tells Render how to run the online server. Both parts use the free plan.
+services:
+  - type: web
+    name: eventiq-nemowins14
+    runtime: python
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    buildCommand: pip install -r requirements-online.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: EVENTIQ_DB
+        fromDatabase:
+          name: eventiq-db
+          property: connectionString
+      - key: EVENTIQ_SECRET # signs the login tokens
+        generateValue: true
+      - key: EVENTIQ_ADMIN_PASSWORD # read it in the Render dashboard
+        generateValue: true
+      - key: EVENTIQ_ORIGINS # the only website that may use the server
+        value: https://nemowins14.github.io
+
+databases:
+  - name: eventiq-db
+    plan: free
+    region: frankfurt
+    databaseName: eventiq

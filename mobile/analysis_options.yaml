@@ -1,0 +1,16 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # New Flutter versions are renaming the material.dart import. The old name still works
+    # and is needed for older versions, for example in FlutLab.
+    deprecated_member_use: ignore
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - windows/**
+
+formatter:
+  page_width: 100

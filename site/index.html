@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download EventIQ</title>
+  <meta name="description" content="Find university events, register and keep your ticket on your phone.">
+  <meta property="og:title" content="Download EventIQ">
+  <meta property="og:description" content="Find university events, register and keep your ticket on your phone.">
+  <meta property="og:image" content="https://nemowins14.github.io/eventiq/icon.png">
+  <link rel="icon" href="icon.png">
+  <style>
+    :root { --ink: #143c53; --teal: #087f7a; --muted: #5f6f7a; --line: #d5dfe2; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 17px/1.55 system-ui, sans-serif; color: var(--ink); background: #f6f8f9; }
+    main { max-width: 660px; margin: 0 auto; padding: 48px 20px 64px; }
+    header { display: flex; gap: 20px; align-items: center; margin-bottom: 36px; }
+    header img { width: 84px; height: 84px; }
+    h1 { margin: 0; font-size: 2.3rem; line-height: 1.1; }
+    header p { margin: 6px 0 0; color: var(--muted); }
+    section { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; margin-bottom: 14px; }
+    section.yours { border: 2px solid var(--teal); }
+    .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+    h2 { margin: 0; font-size: 1.25rem; }
+    .yours h2::after { content: "Your device"; margin-left: 10px; font-size: .78rem; font-weight: 600; color: var(--teal); }
+    a.button { background: var(--teal); color: #fff; text-decoration: none; font-weight: 600; padding: 11px 20px; border-radius: 10px; }
+    a.button:hover { background: #066660; }
+    a:focus-visible, summary:focus-visible { outline: 3px solid #f0a92e; outline-offset: 3px; }
+    details { margin-top: 12px; color: var(--muted); }
+    summary { cursor: pointer; }
+    ol { margin: 10px 0 0; padding-left: 22px; }
+    footer { margin-top: 30px; color: var(--muted); font-size: .92rem; }
+    footer a, details a { color: var(--teal); }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="">
+    <div>
+      <h1>EventIQ</h1>
+      <p>Find university events, register and keep your ticket on your phone.</p>
+    </div>
+  </header>
+
+  <section id="ios">
+    <div class="row"><h2>iPhone and iPad</h2><a class="button" href="app/">Open EventIQ</a></div>
+    <details open>
+      <summary>Add it to your Home Screen</summary>
+      <ol>
+        <li>Open EventIQ in <strong>Safari</strong>.</li>
+        <li>Tap the <strong>Share</strong> button.</li>
+        <li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="android">
+    <div class="row"><h2>Android</h2><a class="button" href="https://github.com/nemowins14/eventiq/releases/latest/download/EventIQ-Android.apk">Download for Android</a></div>
+    <details>
+      <summary>How to install</summary>
+      <ol>
+        <li>Open the downloaded file.</li>
+        <li>Android may ask you to allow apps from your browser. Allow it for this installation.</li>
+        <li>Tap <strong>Install</strong>. You can turn the permission off again afterwards.</li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="windows">
+    <div class="row"><h2>Windows</h2><a class="button" href="https://github.com/nemowins14/eventiq/releases/latest/download/EventIQ-Windows-Setup.exe">Download for Windows</a></div>
+    <details>
+      <summary>How to install</summary>
+      <ol>
+        <li>Open the downloaded file.</li>
+        <li>Windows may show a warning, because this student project has no paid certificate. Choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+        <li>Follow the steps. EventIQ appears in the Start menu.</li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="other">
+    <div class="row"><h2>Mac or another computer</h2><a class="button" href="app/">Open in the browser</a></div>
+  </section>
+
+  <footer>
+    <p>The first login of the day can take up to one minute while the server starts.</p>
+    <p>EventIQ is a graduation project by students of Princess Sumaya University for Technology. It is a demonstration, not an official university service. <a href="https://github.com/nemowins14/eventiq">View the source code</a>.</p>
+  </footer>
+</main>
+<script>
+  // Move the visitor's own device to the top.
+  const agent = navigator.userAgent;
+  const touchMac = /Mac/.test(agent) && navigator.maxTouchPoints > 1; // iPads say they are Macs
+  const id = /iPhone|iPad/.test(agent) || touchMac ? "ios"
+    : /Android/.test(agent) ? "android" : /Windows/.test(agent) ? "windows" : "other";
+  const section = document.getElementById(id);
+  section.classList.add("yours");
+  document.querySelector("header").after(section);
+  section.querySelectorAll("details").forEach((item) => (item.open = true));
+  // Wake up the server while the visitor is reading.
+  fetch("https://eventiq-nemowins14.onrender.com/health").catch(() => {});
+</script>
+</body>
+</html>

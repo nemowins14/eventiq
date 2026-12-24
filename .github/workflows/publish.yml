@@ -1,0 +1,145 @@
+# Tests the server, builds the apps and publishes the download page.
+name: Publish EventIQ
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: true
+
+env:
+  SERVER: https://eventiq-nemowins14.onrender.com
+  FLUTTER: 3.50.4
+  VERSION: v1.0.0
+
+jobs:
+  test-server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements-online.txt
+      - name: Test with SQLite
+        run: python -m pytest -q
+      - name: Test with PostgreSQL
+        run: python -m pytest -q
+        env:
+          EVENTIQ_TEST_DB: postgresql://postgres:test@localhost:5432/postgres
+
+  android:
+    needs: test-server
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER }}
+          cache: true
+      - name: Prepare the signing key
+        run: echo "$KEYSTORE" | base64 -d > android/release.keystore
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+      - run: flutter analyze
+      - run: flutter build apk --release --dart-define=SERVER=$SERVER
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      - run: mv build/app/outputs/flutter-apk/app-release.apk EventIQ-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: mobile/EventIQ-Android.apk
+
+  windows:
+    needs: test-server
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER }}
+          cache: true
+      - run: flutter build windows --release --dart-define=SERVER=$env:SERVER
+        working-directory: mobile
+      - name: Add the Microsoft files that some computers do not have
+        run: |
+          foreach ($file in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            Copy-Item "$env:SystemRoot\System32\$file" mobile\build\windows\x64\runner\Release
+          }
+      - name: Check that the app starts
+        run: |
+          $app = Start-Process mobile\build\windows\x64\runner\Release\eventiq.exe -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "The app closed with code $($app.ExitCode)" }
+          Stop-Process $app
+      - name: Make the setup file
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\eventiq.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: output/EventIQ-Windows-Setup.exe
+
+  web:
+    needs: test-server
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER }}
+          cache: true
+      - run: flutter build web --release --no-wasm-dry-run --base-href /eventiq/app/ --dart-define=SERVER=$SERVER
+        working-directory: mobile
+      - run: cp -r mobile/build/web site/app
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: pages
+        uses: actions/deploy-pages@v4
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Put the apps on the release page
+        run: |
+          gh release view $VERSION || gh release create $VERSION --title "EventIQ ${VERSION#v}" \
+            --notes "Download page: https://${GITHUB_REPOSITORY_OWNER}.github.io/eventiq/"
+          gh release upload $VERSION EventIQ-Android.apk EventIQ-Windows-Setup.exe --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

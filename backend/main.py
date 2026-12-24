@@ -1,0 +1,656 @@
+"""EventIQ back end: API routes and business rules.
+
+Sections: 1 Setup   2 Helpers   3 Accounts   4 Events   5 Registrations
+          6 Check-in   7 Event team   8 Insights   9 Notifications   10 Administration
+"""
+import os
+from contextlib import asynccontextmanager
+from datetime import timedelta, timezone
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+import schemas
+from db import (
+    Event, Expense, Feedback, Membership, Notification, Organization,
+    Registration, Task, User, Venue, get_db, now, setup_database,
+)
+from security import check_password, create_token, hash_password, new_ticket_code, read_token
+
+# ================================================================ 1 Setup
+
+
+@asynccontextmanager
+async def lifespan(_):
+    setup_database()
+    yield
+
+
+app = FastAPI(title="EventIQ API", lifespan=lifespan)
+
+# Lets a browser preview (such as FlutLab) call the API.
+# Before real use, set EVENTIQ_ORIGINS to the exact address of the app.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("EVENTIQ_ORIGINS", "*").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "eventiq"}
+
+
+# ================================================================ 2 Helpers
+
+bearer = HTTPBearer(auto_error=False)
+
+
+def current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    """Find the logged-in user from the token. Used by every protected route."""
+    user_id = read_token(credentials.credentials) if credentials else None
+    user = db.get(User, user_id) if user_id else None
+    if user is None:
+        raise HTTPException(401, "Please log in")
+    return user
+
+
+def staff_user(user: User = Depends(current_user)):
+    if user.role not in ("organizer", "admin"):
+        raise HTTPException(403, "Only organizers can do this")
+    return user
+
+
+def admin_user(user: User = Depends(current_user)):
+    if user.role != "admin":
+        raise HTTPException(403, "Only administrators can do this")
+    return user
+
+
+def find(db, table, row_id, name):
+    row = db.get(table, row_id)
+    if row is None:
+        raise HTTPException(404, f"{name} not found")
+    return row
+
+
+def is_member(db, user, organization_id):
+    """Administrators manage every club. Organizers manage only their own."""
+    if user.role == "admin":
+        return True
+    return user.role == "organizer" and db.scalar(
+        select(Membership).where(
+            Membership.user_id == user.user_id,
+            Membership.organization_id == organization_id)) is not None
+
+
+def managed_event(db, user, event_id):
+    """Return the event only if this user is allowed to manage it."""
+    event = find(db, Event, event_id, "Event")
+    if not is_member(db, user, event.organization_id):
+        raise HTTPException(403, "This event belongs to another organization")
+    return event
+
+
+def count(db, event_id, *conditions):
+    return db.scalar(select(func.count()).select_from(Registration).where(
+        Registration.event_id == event_id, *conditions))
+
+
+def confirmed_seats(db, event_id):
+    return count(db, event_id, Registration.status == "confirmed")
+
+
+def notify(db, user_id, title, message):
+    db.add(Notification(user_id=user_id, title=title, message=message))
+
+
+def to_utc(value):
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def time_text(value):
+    """Send times as UTC. The app converts them to local time."""
+    return value.isoformat() + "Z" if value else None
+
+
+# These functions choose which fields are sent to the app.
+
+def user_json(user):
+    return {"id": user.user_id, "name": user.name, "email": user.email, "role": user.role}
+
+
+def event_json(db, event):
+    registered = confirmed_seats(db, event.event_id)
+    return {
+        "id": event.event_id, "title": event.title, "description": event.description,
+        "category": event.category, "status": event.status, "capacity": event.capacity,
+        "registered": registered, "places_left": max(event.capacity - registered, 0),
+        "starts_at": time_text(event.starts_at), "ends_at": time_text(event.ends_at),
+        "venue_id": event.venue_id,
+        "venue_name": event.venue.name if event.venue else "Venue to be announced",
+        "organization_id": event.organization_id,
+        "organization_name": event.organization.name,
+    }
+
+
+def registration_json(registration):
+    event = registration.event
+    return {
+        "id": registration.registration_id, "status": registration.status,
+        "ticket_code": registration.ticket_code,
+        "checked_in_at": time_text(registration.checked_in_at),
+        "event_id": event.event_id, "event_title": event.title,
+        "starts_at": time_text(event.starts_at),
+        "venue_name": event.venue.name if event.venue else "Venue to be announced",
+    }
+
+
+def task_json(task):
+    return {"id": task.task_id, "title": task.title, "assignee": task.assignee, "done": task.done}
+
+
+def venue_json(venue):
+    return {"id": venue.venue_id, "name": venue.name,
+            "building": venue.building, "capacity": venue.capacity}
+
+
+def organization_json(organization):
+    return {"id": organization.organization_id, "name": organization.name,
+            "description": organization.description}
+
+
+# ================================================================ 3 Accounts
+
+
+@app.post("/auth/register", status_code=201)
+def sign_up(data: schemas.SignUpIn, db: Session = Depends(get_db)):
+    if db.scalar(select(User).where(User.email == data.email)):
+        raise HTTPException(409, "This e-mail already has an account")
+    user = User(name=data.name, email=data.email, password_hash=hash_password(data.password))
+    db.add(user)
+    db.commit()
+    return {"token": create_token(user.user_id), "user": user_json(user)}
+
+
+@app.post("/auth/login")
+def log_in(data: schemas.LoginIn, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == data.email))
+    if user is None or not check_password(data.password, user.password_hash):
+        raise HTTPException(401, "Wrong e-mail or password")
+    return {"token": create_token(user.user_id), "user": user_json(user)}
+
+
+@app.get("/auth/me")
+def my_account(user: User = Depends(current_user)):
+    return user_json(user)
+
+
+# ================================================================ 4 Events
+
+
+def check_event_rules(db, data, event_id=None):
+    """Rules for the time and the venue, used when creating and editing."""
+    start, end = to_utc(data.starts_at), to_utc(data.ends_at)
+    if end <= start:
+        raise HTTPException(400, "The event must end after it starts")
+    if start <= now():
+        raise HTTPException(400, "The event must start in the future")
+    if data.venue_id is not None:
+        # The lock stops two events from booking the same venue at the same moment.
+        venue = db.get(Venue, data.venue_id, with_for_update=True)
+        if venue is None:
+            raise HTTPException(404, "Venue not found")
+        if data.capacity > venue.capacity:
+            raise HTTPException(400, f"{venue.name} has only {venue.capacity} seats")
+        if venue_conflict(db, venue.venue_id, start, end, event_id):
+            raise HTTPException(409, "The venue is already booked at this time")
+    return start, end
+
+
+def venue_conflict(db, venue_id, start, end, ignore_event_id=None):
+    """Two events clash when each one starts before the other one ends."""
+    return db.scalar(select(Event).where(
+        Event.venue_id == venue_id,
+        Event.status.in_(["pending", "published"]),
+        Event.event_id != (ignore_event_id or 0),
+        Event.starts_at < end,
+        Event.ends_at > start).limit(1)) is not None
+
+
+@app.get("/events")
+def published_events(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    events = db.scalars(select(Event).where(
+        Event.status == "published", Event.ends_at > now()).order_by(Event.starts_at))
+    return [event_json(db, event) for event in events]
+
+
+@app.get("/events/mine")
+def my_events(user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    query = select(Event).order_by(Event.starts_at)
+    if user.role != "admin":
+        clubs = select(Membership.organization_id).where(Membership.user_id == user.user_id)
+        query = query.where(Event.organization_id.in_(clubs))
+    return [event_json(db, event) for event in db.scalars(query)]
+
+
+@app.get("/events/{event_id}")
+def one_event(event_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    event = find(db, Event, event_id, "Event")
+    if event.status != "published" and not is_member(db, user, event.organization_id):
+        raise HTTPException(404, "Event not found")
+    return event_json(db, event)
+
+
+@app.post("/events", status_code=201)
+def create_event(data: schemas.NewEventIn, user: User = Depends(staff_user),
+                 db: Session = Depends(get_db)):
+    find(db, Organization, data.organization_id, "Organization")
+    if not is_member(db, user, data.organization_id):
+        raise HTTPException(403, "You are not an organizer of this organization")
+    start, end = check_event_rules(db, data)
+    event = Event(title=data.title, description=data.description, category=data.category,
+                  capacity=data.capacity, venue_id=data.venue_id, starts_at=start, ends_at=end,
+                  organization_id=data.organization_id, status="pending")
+    db.add(event)
+    db.commit()
+    return event_json(db, event)
+
+
+@app.patch("/events/{event_id}")
+def edit_event(event_id: int, data: schemas.EventIn, user: User = Depends(staff_user),
+               db: Session = Depends(get_db)):
+    event = managed_event(db, user, event_id)
+    if event.status not in ("pending", "published"):
+        raise HTTPException(409, f"A {event.status} event cannot be edited")
+    start, end = check_event_rules(db, data, event_id)
+    if data.capacity < confirmed_seats(db, event_id):
+        raise HTTPException(409, "More people are already registered than this capacity")
+
+    moved = (event.starts_at, event.ends_at, event.venue_id) != (start, end, data.venue_id)
+    event.title, event.description, event.category = data.title, data.description, data.category
+    event.capacity, event.venue_id = data.capacity, data.venue_id
+    event.starts_at, event.ends_at = start, end
+    fill_free_seats(db, event)  # a larger capacity may help the waiting list
+    if moved:
+        tell_registered_people(db, event, "Event changed", "has a new time or venue.")
+    db.commit()
+    db.refresh(event)
+    return event_json(db, event)
+
+
+@app.post("/events/{event_id}/cancel")
+def cancel_event(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    event = managed_event(db, user, event_id)
+    if event.status not in ("pending", "published"):
+        raise HTTPException(409, f"This event is already {event.status}")
+    tell_registered_people(db, event, "Event cancelled", "has been cancelled.")
+    event.status = "cancelled"
+    for registration in active_registrations(db, event_id):
+        registration.status = "cancelled"
+    db.commit()
+    return event_json(db, event)
+
+
+def active_registrations(db, event_id):
+    return db.scalars(select(Registration).where(
+        Registration.event_id == event_id, Registration.status != "cancelled")).all()
+
+
+def tell_registered_people(db, event, title, message):
+    for registration in active_registrations(db, event.event_id):
+        notify(db, registration.user_id, title, f"{event.title} {message}")
+
+
+# ================================================================ 5 Registrations
+
+
+@app.post("/events/{event_id}/register", status_code=201)
+def register(event_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The whole function is one transaction, so a seat cannot be given twice."""
+    # The row lock does the same job on PostgreSQL. SQLite ignores it (see db.py).
+    event = db.scalar(select(Event).where(Event.event_id == event_id).with_for_update())
+    if event is None or event.status != "published" or event.starts_at <= now():
+        raise HTTPException(400, "Registration is not open for this event")
+
+    registration = db.scalar(select(Registration).where(
+        Registration.event_id == event_id, Registration.user_id == user.user_id))
+    if registration and registration.status != "cancelled":
+        raise HTTPException(409, "You are already registered for this event")
+    if registration is None:
+        registration = Registration(event_id=event_id, user_id=user.user_id)
+        registration.event = event
+
+    registration.created_at = now()
+    if confirmed_seats(db, event_id) < event.capacity:
+        registration.status = "confirmed"
+        registration.ticket_code = new_ticket_code()
+        notify(db, user.user_id, "Registration confirmed", f"Your ticket for {event.title} is ready.")
+    else:
+        registration.status = "waitlist"
+        registration.ticket_code = None
+        notify(db, user.user_id, "Waiting list", f"{event.title} is full. You are on the waiting list.")
+    db.add(registration)
+    db.commit()
+    return registration_json(registration)
+
+
+@app.get("/registrations/me")
+def my_registrations(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    registrations = db.scalars(select(Registration).join(Event).where(
+        Registration.user_id == user.user_id).order_by(Event.starts_at.desc()))
+    return [registration_json(registration) for registration in registrations]
+
+
+@app.post("/registrations/{registration_id}/cancel")
+def cancel_registration(registration_id: int, user: User = Depends(current_user),
+                        db: Session = Depends(get_db)):
+    registration = own_registration(db, user, registration_id)
+    if registration.status == "cancelled":
+        raise HTTPException(409, "This registration is already cancelled")
+    if registration.checked_in_at:
+        raise HTTPException(409, "You have already checked in")
+    event = db.scalar(select(Event).where(
+        Event.event_id == registration.event_id).with_for_update())
+    registration.status = "cancelled"
+    fill_free_seats(db, event)
+    db.commit()
+    return registration_json(registration)
+
+
+@app.post("/registrations/{registration_id}/feedback", status_code=201)
+def give_feedback(registration_id: int, data: schemas.FeedbackIn,
+                  user: User = Depends(current_user), db: Session = Depends(get_db)):
+    registration = own_registration(db, user, registration_id)
+    if not registration.checked_in_at:
+        raise HTTPException(403, "Only people who attended can give feedback")
+    if db.scalar(select(Feedback).where(
+            Feedback.event_id == registration.event_id, Feedback.user_id == user.user_id)):
+        raise HTTPException(409, "You have already given feedback")
+    db.add(Feedback(event_id=registration.event_id, user_id=user.user_id,
+                    rating=data.rating, comment=data.comment))
+    db.commit()
+    return {"message": "Thank you for your feedback"}
+
+
+def own_registration(db, user, registration_id):
+    registration = find(db, Registration, registration_id, "Registration")
+    if registration.user_id != user.user_id:
+        raise HTTPException(404, "Registration not found")
+    return registration
+
+
+def fill_free_seats(db, event):
+    """Move people from the waiting list to free seats. First come, first served."""
+    db.flush()
+    if event.status != "published" or event.starts_at <= now():
+        return
+    free = event.capacity - confirmed_seats(db, event.event_id)
+    if free <= 0:
+        return
+    waiting = db.scalars(select(Registration).where(
+        Registration.event_id == event.event_id, Registration.status == "waitlist"
+    ).order_by(Registration.created_at, Registration.registration_id).limit(free)).all()
+    for registration in waiting:
+        registration.status = "confirmed"
+        registration.ticket_code = new_ticket_code()
+        notify(db, registration.user_id, "You have a seat",
+               f"A seat is free. Your ticket for {event.title} is ready.")
+
+
+# ================================================================ 6 Check-in
+
+
+@app.post("/checkin")
+def check_in(data: schemas.CheckInIn, user: User = Depends(staff_user),
+             db: Session = Depends(get_db)):
+    managed_event(db, user, data.event_id)
+    registration = db.scalar(select(Registration).where(
+        Registration.ticket_code == data.ticket_code,
+        Registration.event_id == data.event_id,
+        Registration.status == "confirmed").with_for_update())
+    if registration is None:
+        raise HTTPException(404, "Invalid ticket for this event")
+    if registration.checked_in_at:
+        raise HTTPException(409, "This ticket was already used")
+    registration.checked_in_at = now()
+    registration.scanned_by = user.user_id
+    db.commit()
+    return {"message": "Checked in", "student_name": registration.user.name}
+
+
+# ================================================================ 7 Event team
+
+
+@app.get("/events/{event_id}/attendees")
+def attendees(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    managed_event(db, user, event_id)
+    rows = db.scalars(select(Registration).where(
+        Registration.event_id == event_id).order_by(Registration.created_at))
+    return [{"id": row.registration_id, "student_name": row.user.name, "status": row.status,
+             "checked_in_at": time_text(row.checked_in_at)} for row in rows]
+
+
+@app.get("/events/{event_id}/tasks")
+def event_tasks(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    managed_event(db, user, event_id)
+    return [task_json(task) for task in
+            db.scalars(select(Task).where(Task.event_id == event_id).order_by(Task.task_id))]
+
+
+@app.post("/events/{event_id}/tasks", status_code=201)
+def add_task(event_id: int, data: schemas.TaskIn, user: User = Depends(staff_user),
+             db: Session = Depends(get_db)):
+    managed_event(db, user, event_id)
+    task = Task(event_id=event_id, title=data.title, assignee=data.assignee, done=False)
+    db.add(task)
+    db.commit()
+    return task_json(task)
+
+
+@app.patch("/tasks/{task_id}")
+def update_task(task_id: int, data: schemas.TaskUpdateIn, user: User = Depends(staff_user),
+                db: Session = Depends(get_db)):
+    task = find(db, Task, task_id, "Task")
+    managed_event(db, user, task.event_id)
+    task.done = data.done
+    db.commit()
+    return task_json(task)
+
+
+@app.get("/events/{event_id}/expenses")
+def event_expenses(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    managed_event(db, user, event_id)
+    rows = db.scalars(select(Expense).where(
+        Expense.event_id == event_id).order_by(Expense.expense_id)).all()
+    return {"total": round(sum(row.amount for row in rows), 2),
+            "items": [{"id": row.expense_id, "title": row.title, "amount": row.amount} for row in rows]}
+
+
+@app.post("/events/{event_id}/expenses", status_code=201)
+def add_expense(event_id: int, data: schemas.ExpenseIn, user: User = Depends(staff_user),
+                db: Session = Depends(get_db)):
+    managed_event(db, user, event_id)
+    expense = Expense(event_id=event_id, title=data.title, amount=round(data.amount, 2))
+    db.add(expense)
+    db.commit()
+    return {"id": expense.expense_id, "title": expense.title, "amount": expense.amount}
+
+
+# ================================================================ 8 Insights
+
+
+@app.get("/events/{event_id}/insights")
+def event_insights(event_id: int, user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    managed_event(db, user, event_id)
+    confirmed = confirmed_seats(db, event_id)
+    checked_in = count(db, event_id, Registration.checked_in_at.is_not(None))
+    rating = db.scalar(select(func.avg(Feedback.rating)).where(Feedback.event_id == event_id))
+    return {
+        "confirmed": confirmed,
+        "waitlist": count(db, event_id, Registration.status == "waitlist"),
+        "checked_in": checked_in,
+        "attendance_rate": round(100 * checked_in / confirmed, 1) if confirmed else 0,
+        "average_rating": round(float(rating), 1) if rating else None,
+    }
+
+
+@app.get("/insights/overview")
+def overview(user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    events = my_events(user, db)
+    return {
+        "events_total": len(events),
+        "published": sum(event["status"] == "published" for event in events),
+        "pending": sum(event["status"] == "pending" for event in events),
+        "registrations": sum(event["registered"] for event in events),
+    }
+
+
+MIN_PAST_EVENTS = 3
+
+
+@app.get("/insights/attendance-forecast")
+def attendance_forecast(user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """Average attendance of past events. This is a simple baseline, not a trained model."""
+    events = [event["id"] for event in my_events(user, db)]
+    past = db.scalars(select(Event.event_id).where(
+        Event.event_id.in_(events), Event.status == "published", Event.ends_at < now())).all()
+    past = [event_id for event_id in past if confirmed_seats(db, event_id) > 0]
+    if len(past) < MIN_PAST_EVENTS:
+        return {"available": False, "past_events": len(past),
+                "reason": f"At least {MIN_PAST_EVENTS} finished events are needed. "
+                          f"There are {len(past)} so far."}
+    confirmed = sum(confirmed_seats(db, event_id) for event_id in past)
+    attended = sum(count(db, event_id, Registration.checked_in_at.is_not(None)) for event_id in past)
+    return {"available": True, "past_events": len(past),
+            "baseline_attendance_probability": round(attended / confirmed, 3)}
+
+
+@app.post("/scheduling/recommendations")
+def free_slots(data: schemas.SlotSearchIn, user: User = Depends(staff_user),
+               db: Session = Depends(get_db)):
+    """Look for free venues during the next seven days, near the preferred hour."""
+    offset = timedelta(minutes=data.timezone_offset_minutes)
+    today = (now() + offset).replace(hour=0, minute=0, second=0, microsecond=0)
+    venues = db.scalars(select(Venue).where(
+        Venue.capacity >= data.capacity).order_by(Venue.capacity)).all()  # best fit first
+    slots = []
+    for day in range(1, 8):
+        for venue in venues:
+            for hour in (data.preferred_hour, data.preferred_hour - 2, data.preferred_hour + 2):
+                if not 8 <= hour <= 20:
+                    continue
+                start = today + timedelta(days=day, hours=hour) - offset
+                end = start + timedelta(minutes=data.duration_minutes)
+                if not venue_conflict(db, venue.venue_id, start, end):
+                    slots.append({"venue_id": venue.venue_id, "venue_name": venue.name,
+                                  "starts_at": time_text(start)})
+                    break  # one suggestion per venue and day is enough
+    return {"recommendations": slots}
+
+
+# ================================================================ 9 Notifications
+
+
+@app.get("/notifications")
+def notifications(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Notification).where(
+        Notification.user_id == user.user_id).order_by(Notification.notification_id.desc()))
+    return [{"id": row.notification_id, "title": row.title, "message": row.message,
+             "seen": row.seen, "created_at": time_text(row.created_at)} for row in rows]
+
+
+@app.post("/notifications/{notification_id}/read")
+def read_notification(notification_id: int, user: User = Depends(current_user),
+                      db: Session = Depends(get_db)):
+    row = find(db, Notification, notification_id, "Notification")
+    if row.user_id != user.user_id:
+        raise HTTPException(404, "Notification not found")
+    row.seen = True
+    db.commit()
+    return {"message": "Marked as read"}
+
+
+# ================================================================ 10 Administration
+
+
+@app.get("/venues")
+def venues(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return [venue_json(venue) for venue in db.scalars(select(Venue).order_by(Venue.name))]
+
+
+@app.get("/organizations")
+def organizations(user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Organization).order_by(Organization.name))
+    return [organization_json(row) for row in rows if is_member(db, user, row.organization_id)]
+
+
+@app.post("/admin/events/{event_id}/approve")
+def approve_event(event_id: int, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    return decide(db, event_id, "published", "Event approved", "is now open for registration.")
+
+
+@app.post("/admin/events/{event_id}/reject")
+def reject_event(event_id: int, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    return decide(db, event_id, "rejected", "Event rejected", "was not approved.")
+
+
+def decide(db, event_id, status, title, message):
+    event = find(db, Event, event_id, "Event")
+    if event.status != "pending":
+        raise HTTPException(409, f"This event is already {event.status}")
+    event.status = status
+    members = db.scalars(select(Membership.user_id).where(
+        Membership.organization_id == event.organization_id)).all()
+    for user_id in members:
+        notify(db, user_id, title, f"{event.title} {message}")
+    db.commit()
+    return event_json(db, event)
+
+
+@app.post("/admin/venues", status_code=201)
+def add_venue(data: schemas.VenueIn, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    if db.scalar(select(Venue).where(Venue.name == data.name)):
+        raise HTTPException(409, "A venue with this name already exists")
+    venue = Venue(name=data.name, building=data.building, capacity=data.capacity)
+    db.add(venue)
+    db.commit()
+    return venue_json(venue)
+
+
+@app.post("/admin/organizations", status_code=201)
+def add_organization(data: schemas.OrganizationIn, admin: User = Depends(admin_user),
+                     db: Session = Depends(get_db)):
+    if db.scalar(select(Organization).where(Organization.name == data.name)):
+        raise HTTPException(409, "An organization with this name already exists")
+    organization = Organization(name=data.name, description=data.description)
+    db.add(organization)
+    db.commit()
+    return organization_json(organization)
+
+
+@app.post("/admin/organizers", status_code=201)
+def assign_organizer(data: schemas.OrganizerIn, admin: User = Depends(admin_user),
+                     db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == data.email))
+    if user is None:
+        raise HTTPException(404, "No account uses this e-mail")
+    find(db, Organization, data.organization_id, "Organization")
+    if db.scalar(select(Membership).where(
+            Membership.user_id == user.user_id,
+            Membership.organization_id == data.organization_id)):
+        raise HTTPException(409, "This person is already an organizer of this organization")
+    if user.role == "student":
+        user.role = "organizer"
+    db.add(Membership(user_id=user.user_id, organization_id=data.organization_id))
+    notify(db, user.user_id, "Organizer access", "You can now create and manage events.")
+    db.commit()
+    return user_json(user)

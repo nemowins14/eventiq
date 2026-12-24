@@ -1,0 +1,3 @@
+# Used by the online server, which stores its data in PostgreSQL
+-r requirements.txt
+psycopg[binary]>=3.2

@@ -1,0 +1,216 @@
+"""Database: connection, tables and demonstration data."""
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Request
+from sqlalchemy import (
+    Boolean, Column, DateTime, Float, ForeignKey, Integer, String,
+    UniqueConstraint, create_engine, event as sa_event,
+)
+from sqlalchemy.orm import DeclarativeBase, Session, relationship
+
+from security import hash_password
+
+# ---------------------------------------------------------------- connection
+
+DATABASE_FILE = Path(__file__).with_name("eventiq.db")
+DATABASE_URL = os.getenv("EVENTIQ_DB", f"sqlite:///{DATABASE_FILE}")
+# Hosting companies write "postgresql://". SQLAlchemy also needs the driver name.
+DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"timeout": 30, "check_same_thread": False} if IS_SQLITE else {},
+    pool_pre_ping=True,
+)
+
+if IS_SQLITE:
+
+    @sa_event.listens_for(engine, "connect")
+    def configure_sqlite(connection, _):
+        connection.isolation_level = None  # we start the transactions ourselves
+        connection.execute("PRAGMA foreign_keys = ON")
+
+    @sa_event.listens_for(engine, "begin")
+    def begin_transaction(connection):
+        # IMMEDIATE lets only one request change data at a time. The others wait.
+        # This is what prevents two students from taking the same last seat.
+        writing = connection.get_execution_options().get("writing", False)
+        connection.exec_driver_sql("BEGIN IMMEDIATE" if writing else "BEGIN")
+
+
+def get_db(request: Request):
+    """Give each request one session. If anything fails, nothing is saved."""
+    with Session(engine, expire_on_commit=False) as db:
+        if request.method != "GET":
+            db.connection(execution_options={"writing": True})
+        yield db
+
+
+def now():
+    """Current time in UTC. All times in the database are stored in UTC."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------- tables
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    user_id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+    email = Column(String, unique=True, nullable=False)
+    password_hash = Column(String, nullable=False)
+    role = Column(String, default="student", nullable=False)  # student, organizer, admin
+    created_at = Column(DateTime, default=now)
+
+
+class Organization(Base):
+    __tablename__ = "organizations"
+    organization_id = Column(Integer, primary_key=True)
+    name = Column(String, unique=True, nullable=False)
+    description = Column(String, default="")
+
+
+class Membership(Base):
+    """Links an organizer to a club. Organizers manage only their own clubs."""
+    __tablename__ = "memberships"
+    __table_args__ = (UniqueConstraint("user_id", "organization_id"),)
+    membership_id = Column(Integer, primary_key=True)
+    user_id = Column(ForeignKey("users.user_id"), nullable=False)
+    organization_id = Column(ForeignKey("organizations.organization_id"), nullable=False)
+    org_role = Column(String, default="organizer")
+
+
+class Venue(Base):
+    __tablename__ = "venues"
+    venue_id = Column(Integer, primary_key=True)
+    name = Column(String, unique=True, nullable=False)
+    building = Column(String, default="")
+    capacity = Column(Integer, nullable=False)
+
+
+class Event(Base):
+    __tablename__ = "events"
+    event_id = Column(Integer, primary_key=True)
+    organization_id = Column(ForeignKey("organizations.organization_id"), nullable=False)
+    venue_id = Column(ForeignKey("venues.venue_id"))
+    title = Column(String, nullable=False)
+    description = Column(String, default="")
+    category = Column(String, default="General")
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime, nullable=False)
+    capacity = Column(Integer, nullable=False)
+    status = Column(String, default="pending", nullable=False)  # pending, published, rejected, cancelled
+
+    organization = relationship(Organization)
+    venue = relationship(Venue)
+
+
+class Registration(Base):
+    """One student at one event. It also holds the ticket and the check-in."""
+    __tablename__ = "registrations"
+    __table_args__ = (UniqueConstraint("event_id", "user_id"),)
+    registration_id = Column(Integer, primary_key=True)
+    event_id = Column(ForeignKey("events.event_id"), nullable=False)
+    user_id = Column(ForeignKey("users.user_id"), nullable=False)
+    status = Column(String, nullable=False)  # confirmed, waitlist, cancelled
+    ticket_code = Column(String, unique=True)
+    created_at = Column(DateTime, default=now)
+    checked_in_at = Column(DateTime)
+    scanned_by = Column(ForeignKey("users.user_id"))
+
+    event = relationship(Event)
+    user = relationship(User, foreign_keys=[user_id])
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+    task_id = Column(Integer, primary_key=True)
+    event_id = Column(ForeignKey("events.event_id"), nullable=False)
+    title = Column(String, nullable=False)
+    assignee = Column(String, default="")
+    done = Column(Boolean, default=False)
+
+
+class Expense(Base):
+    __tablename__ = "expenses"
+    expense_id = Column(Integer, primary_key=True)
+    event_id = Column(ForeignKey("events.event_id"), nullable=False)
+    title = Column(String, nullable=False)
+    amount = Column(Float, nullable=False)
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+    __table_args__ = (UniqueConstraint("event_id", "user_id"),)
+    feedback_id = Column(Integer, primary_key=True)
+    event_id = Column(ForeignKey("events.event_id"), nullable=False)
+    user_id = Column(ForeignKey("users.user_id"), nullable=False)
+    rating = Column(Integer, nullable=False)
+    comment = Column(String, default="")
+    created_at = Column(DateTime, default=now)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    notification_id = Column(Integer, primary_key=True)
+    user_id = Column(ForeignKey("users.user_id"), nullable=False)
+    title = Column(String, nullable=False)
+    message = Column(String, nullable=False)
+    seen = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=now)
+
+
+# ---------------------------------------------------------------- demo data
+
+
+def setup_database():
+    """Create the tables. The first time, also add demonstration data.
+
+    On a public server, EVENTIQ_ADMIN_PASSWORD is set. Then only one private
+    administrator is created, and the demo accounts do not exist.
+    """
+    admin_password = os.getenv("EVENTIQ_ADMIN_PASSWORD")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        if db.query(User).first():
+            return
+
+        student = User(name="Demo Student", email="student@eventiq.test",
+                       password_hash=hash_password("Student123!"))
+        organizer = User(name="Demo Organizer", email="organizer@eventiq.test",
+                         password_hash=hash_password("Organize123!"), role="organizer")
+        admin = User(name="Administrator", email="admin@eventiq.test",
+                     password_hash=hash_password(admin_password or "Admin123!"), role="admin")
+        club = Organization(name="Technology Club", description="Workshops and technical talks")
+        career = Organization(name="Career Club", description="Career and training events")
+        hall = Venue(name="Hall A", building="Main Building", capacity=100)
+        lab = Venue(name="Lab 1", building="IT Building", capacity=30)
+        db.add_all([admin, club, career, hall, lab])
+        if not admin_password:
+            db.add_all([student, organizer])
+        db.flush()  # gives every row its ID
+
+        if not admin_password:
+            db.add(Membership(user_id=organizer.user_id, organization_id=club.organization_id))
+
+        def demo_event(title, category, days, venue, capacity, status):
+            start = now().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=days)
+            return Event(title=title, category=category, venue_id=venue.venue_id,
+                         organization_id=club.organization_id, capacity=capacity, status=status,
+                         description=f"{title}: a demonstration event.",
+                         starts_at=start, ends_at=start + timedelta(hours=2))
+
+        db.add_all([
+            demo_event("Introduction to Power BI", "Workshop", 5, lab, 30, "published"),
+            demo_event("Cybersecurity Talk", "Seminar", 8, hall, 80, "published"),
+            demo_event("Flutter for Beginners", "Workshop", 12, lab, 25, "pending"),
+        ])
+        db.commit()
