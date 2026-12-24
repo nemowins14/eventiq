@@ -30,11 +30,11 @@ class OrganizerPage extends StatelessWidget {
                     await openPage(context, const EventFormPage());
                     reload();
                   },
-                  icon: const Icon(Icons.add),
+                  icon: const Icon(Icons.add_outlined),
                   label: const Text('New event'),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 12),
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: () => openPage(context, const MyTeamsPage()),
@@ -44,8 +44,9 @@ class OrganizerPage extends StatelessWidget {
               ),
             ],
           ),
+        if (canOrganize) const SizedBox(height: 8),
         Heading(canOrganize ? 'Manage events' : 'Check tickets'),
-        if (events.isEmpty) const EmptyNote('No events yet.'),
+        if (events.isEmpty) const EmptyNote('No events yet.', icon: Icons.event_note_outlined),
         for (final event in events)
           EventCard(
             event,
@@ -153,7 +154,7 @@ class _EventFormPageState extends State<EventFormPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(isNew ? 'New event' : 'Edit event')),
+      appBar: header(isNew ? 'New event' : 'Edit event'),
       body: Form(
         key: form,
         child: DataView<List<List<Json>>>(
@@ -163,7 +164,7 @@ class _EventFormPageState extends State<EventFormPage> {
             if (isNew && organizations.isEmpty) {
               return const [EmptyNote('Ask an administrator to create an organization first.')];
             }
-            return [
+            final inputs = [
               field(title, 'Title', (text) => text.length < 4 ? 'Use at least 4 characters' : null),
               field(description, 'Description', (_) => null, lines: 3),
               field(category, 'Category', (text) => text.length < 2 ? 'Enter a category' : null),
@@ -184,16 +185,24 @@ class _EventFormPageState extends State<EventFormPage> {
               choice('Duration', minutes, {
                 for (final value in {30, 60, 90, 120, 180, 240, minutes}) value: '$value minutes',
               }, (value) => minutes = value!),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.calendar_month, color: ocean),
-                  title: Text(dateText(start.toIso8601String())),
-                  subtitle: const Text('Start date and time'),
-                  trailing: const Icon(Icons.edit),
-                  onTap: chooseTime,
+            ];
+            return [
+              Panel(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+                  child: Column(children: inputs),
                 ),
               ),
-              const SizedBox(height: 16),
+              PressCard(
+                onTap: chooseTime,
+                child: Tile(
+                  leading: const IconTile(Icons.calendar_month_outlined),
+                  title: Text(dateText(start.toIso8601String())),
+                  subtitle: const Text('Start date and time'),
+                  trailing: const Icon(Icons.edit_outlined),
+                ),
+              ),
+              const SizedBox(height: 8),
               ActionButton(isNew ? 'Submit event for approval' : 'Save changes', onPressed: submit),
             ];
           },
@@ -209,7 +218,7 @@ class _EventFormPageState extends State<EventFormPage> {
     int lines = 1,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 16),
       child: TextFormField(
         controller: controller,
         maxLines: lines,
@@ -226,14 +235,17 @@ class _EventFormPageState extends State<EventFormPage> {
     void Function(int? value) onChanged,
   ) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 16),
       child: DropdownButtonFormField<int?>(
         initialValue: value,
         isExpanded: true,
         decoration: InputDecoration(labelText: label),
         items: [
           for (final option in options.entries)
-            DropdownMenuItem(value: option.key, child: Text(option.value)),
+            DropdownMenuItem(
+              value: option.key,
+              child: Text(option.value, overflow: TextOverflow.ellipsis),
+            ),
         ],
         onChanged: onChanged,
       ),
@@ -271,7 +283,7 @@ class ManageEventPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Event management')),
+      appBar: header('Event management'),
       body: DataView<List<dynamic>>(
         name: path,
         load: load,
@@ -280,15 +292,30 @@ class ManageEventPage extends StatelessWidget {
           final canEdit = event['access'] != 'scanner';
           final active = event['status'] == 'pending' || event['status'] == 'published';
           return [
-            Text(
-              event['title'],
-              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: ink),
+            NavyPanel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CategoryIcon(event['category'], onNavy: true),
+                  const SizedBox(height: 20),
+                  Text(event['title'], style: bigTitle.copyWith(color: Colors.white)),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${dateText(event['starts_at'])}  •  ${event['venue_name']}',
+                    style: quietText.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 16),
+                  // Fills the width, so the circuit lines reach the edge.
+                  SizedBox(
+                    width: double.infinity,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: StatusLabel(event['status']),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 4),
-            Text('${dateText(event['starts_at'])}  •  ${event['venue_name']}'),
-            const SizedBox(height: 8),
-            Align(alignment: Alignment.centerLeft, child: StatusLabel(event['status'])),
-            const SizedBox(height: 8),
             ...dashboard(numbers),
             if (event['status'] == 'published') ...checkInButtons(context, reload),
             if (canEdit) ...[
@@ -307,19 +334,20 @@ class ManageEventPage extends StatelessWidget {
 
   List<Widget> dashboard(Json numbers) {
     return [
-      Row(
-        children: [
-          NumberCard('Registered', numbers['confirmed']),
-          NumberCard('Checked in', numbers['checked_in']),
-        ],
+      NumberRow(
+        NumberCard('Registered', numbers['confirmed'], Icons.how_to_reg_outlined),
+        NumberCard('Checked in', numbers['checked_in'], Icons.verified_outlined),
       ),
-      Row(
-        children: [
-          NumberCard('Waiting', numbers['waitlist']),
-          NumberCard('Attendance', '${numbers['attendance_rate']}%'),
-        ],
+      NumberRow(
+        NumberCard('Waiting', numbers['waitlist'], Icons.hourglass_empty_outlined),
+        NumberCard(
+          'Attendance',
+          '${numbers['attendance_rate']}%',
+          Icons.percent_outlined,
+          progress: numbers['attendance_rate'] / 100,
+        ),
       ),
-      EmptyNote('Average rating: ${numbers['average_rating'] ?? 'no feedback yet'}'),
+      SmallNote('Average rating: ${numbers['average_rating'] ?? 'no feedback yet'}'),
     ];
   }
 
@@ -347,11 +375,11 @@ class ManageEventPage extends StatelessWidget {
                   await openPage(context, ScanTicketPage(onCode: checkIn));
                   await reload();
                 },
-                icon: const Icon(Icons.qr_code_scanner),
+                icon: const Icon(Icons.qr_code_scanner_outlined),
                 label: const Text('Scan QR'),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 12),
           ],
           Expanded(
             child: OutlinedButton.icon(
@@ -361,7 +389,7 @@ class ManageEventPage extends StatelessWidget {
                 await checkIn(values[0]);
                 await reload();
               },
-              icon: const Icon(Icons.keyboard),
+              icon: const Icon(Icons.keyboard_outlined),
               label: const Text('Enter token'),
             ),
           ),
@@ -383,6 +411,8 @@ class ManageEventPage extends StatelessWidget {
             'Registration and check-in will close, and attendees will be asked for feedback. '
                 'This cannot be undone.',
             'End event',
+            icon: Icons.flag_outlined,
+            color: navy,
           );
           if (!sure) return;
           await attempt(() => EventApi.instance.post('$path/end'), 'The event has ended');
@@ -397,11 +427,14 @@ class ManageEventPage extends StatelessWidget {
   List<Widget> feedbackList(List<Json> feedback) {
     return [
       const Heading('Feedback'),
-      if (feedback.isEmpty) const EmptyNote('No feedback yet.'),
+      if (feedback.isEmpty) const EmptyNote('No feedback yet.', icon: Icons.star_outline),
       for (final item in feedback)
-        Card(
-          child: ListTile(
-            title: Align(alignment: Alignment.centerLeft, child: Stars(item['rating'])),
+        Panel(
+          child: Tile(
+            title: Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: FittedBox(fit: BoxFit.scaleDown, child: Stars(item['rating'])),
+            ),
             subtitle: Text(item['comment'] == '' ? 'No comment' : item['comment']),
             trailing: Text(dateText(item['created_at']).split(',').first),
           ),
@@ -423,17 +456,27 @@ class ManageEventPage extends StatelessWidget {
 
     return [
       Heading('Tasks', onAdd: add),
-      if (tasks.isEmpty) const EmptyNote('No tasks yet.'),
-      for (final task in tasks)
-        CheckboxListTile(
-          title: Text(task['title']),
-          subtitle: Text(task['assignee']),
-          value: task['done'],
-          onChanged: (done) async {
-            await attempt(() => EventApi.instance.patch('/tasks/${task['id']}', {'done': done}));
-            await reload();
-          },
-        ),
+      if (tasks.isEmpty) const EmptyNote('No tasks yet.', icon: Icons.checklist_outlined),
+      if (tasks.isNotEmpty)
+        Panel.rows([
+          for (final task in tasks)
+            CheckboxListTile(
+              title: Text(
+                task['title'],
+                style: task['done']
+                    ? rowTitle.copyWith(color: slate, decoration: TextDecoration.lineThrough)
+                    : rowTitle,
+              ),
+              subtitle: Text(task['assignee'], style: quietText),
+              value: task['done'],
+              onChanged: (done) async {
+                await attempt(
+                  () => EventApi.instance.patch('/tasks/${task['id']}', {'done': done}),
+                );
+                await reload();
+              },
+            ),
+        ]),
     ];
   }
 
@@ -451,22 +494,42 @@ class ManageEventPage extends StatelessWidget {
 
     return [
       Heading('Expenses', onAdd: add),
-      for (final item in expenses['items'])
-        ListTile(title: Text(item['title']), trailing: Text('${item['amount']} JOD')),
-      EmptyNote('Total: ${expenses['total']} JOD'),
+      Panel.rows([
+        for (final item in expenses['items'])
+          Tile(
+            leading: const IconTile(Icons.receipt_long_outlined),
+            title: Text(item['title']),
+            trailing: Text('${item['amount']} JOD'),
+          ),
+        ColoredBox(
+          color: skyTint,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              'Total: ${expenses['total']} JOD',
+              style: rowTitle.copyWith(color: navy, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ),
+      ]),
     ];
   }
 
   List<Widget> attendeeList(List<Json> attendees) {
     return [
       const Heading('Attendees'),
-      if (attendees.isEmpty) const EmptyNote('Nobody has registered yet.'),
-      for (final person in attendees)
-        ListTile(
-          title: Text(person['student_name']),
-          subtitle: Text(person['checked_in_at'] == null ? 'Not checked in' : 'Checked in'),
-          trailing: StatusLabel(person['status']),
-        ),
+      if (attendees.isEmpty)
+        const EmptyNote('Nobody has registered yet.', icon: Icons.groups_outlined),
+      if (attendees.isNotEmpty)
+        Panel.rows([
+          for (final person in attendees)
+            Tile(
+              leading: Avatar(person['student_name']),
+              title: Text(person['student_name']),
+              subtitle: Text(person['checked_in_at'] == null ? 'Not checked in' : 'Checked in'),
+              trailing: StatusLabel(person['status']),
+            ),
+        ]),
     ];
   }
 
@@ -483,8 +546,9 @@ class ManageEventPage extends StatelessWidget {
         icon: const Icon(Icons.edit_outlined),
         label: const Text('Edit event'),
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: 12),
       OutlinedButton.icon(
+        style: dangerButton,
         onPressed: () async {
           final sure = await confirm(
             context,
@@ -532,22 +596,66 @@ class _ScanTicketPageState extends State<ScanTicketPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Scan QR')),
+      appBar: header('Scan QR'),
       body: MobileScanner(
         onDetect: onDetect,
-        errorBuilder: (_, _) => const Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Text(
-              'The camera could not be opened. Allow camera access in the settings, '
-              'or go back and use Enter token.',
-              textAlign: TextAlign.center,
+        overlayBuilder: (_, _) => const IgnorePointer(
+          child: Center(
+            child: CustomPaint(painter: ScanFramePainter(), size: Size.square(240)),
+          ),
+        ),
+        errorBuilder: (_, _) => const ColoredBox(
+          color: mist,
+          child: Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(24),
+              child: Column(
+                children: [
+                  IconTile(Icons.no_photography_outlined, color: danger, size: 88),
+                  SizedBox(height: 24),
+                  Text(
+                    'The camera could not be opened. Allow camera access in the settings, '
+                    'or go back and use Enter token.',
+                    textAlign: TextAlign.center,
+                    style: rowTitle,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Four sky blue corners over the camera picture. The whole picture is still scanned.
+class ScanFramePainter extends CustomPainter {
+  const ScanFramePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final corner = Paint()
+      ..color = sky
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.round;
+    for (var turn = 0; turn < 4; turn++) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(0, 48)
+          ..lineTo(0, 24)
+          ..quadraticBezierTo(0, 0, 24, 0)
+          ..lineTo(48, 0),
+        corner,
+      );
+      canvas.translate(size.width, 0);
+      canvas.rotate(1.5707963267948966); // a quarter turn
+    }
+  }
+
+  @override
+  bool shouldRepaint(ScanFramePainter oldDelegate) => false;
 }
 
 // ---------------------------------------------------------------- Insights
@@ -587,46 +695,58 @@ class _InsightsPageState extends State<InsightsPage> {
         final [totals, forecast] = data;
         return [
           const Heading('Overview'),
-          Row(
-            children: [
-              NumberCard('Events', totals['events_total']),
-              NumberCard('Published', totals['published']),
-            ],
+          NumberRow(
+            NumberCard('Events', totals['events_total'], Icons.event_outlined),
+            NumberCard('Published', totals['published'], Icons.check_circle_outline),
           ),
-          Row(
-            children: [
-              NumberCard('Pending', totals['pending']),
-              NumberCard('Registrations', totals['registrations']),
-            ],
+          NumberRow(
+            NumberCard('Pending', totals['pending'], Icons.hourglass_empty_outlined),
+            NumberCard('Registrations', totals['registrations'], Icons.confirmation_num_outlined),
           ),
           const Heading('Attendance estimate'),
-          Card(
+          Panel(
             child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                forecast['available']
-                    ? '${(forecast['baseline_attendance_probability'] * 100).toStringAsFixed(1)}% '
-                          'of registered people attended the last ${forecast['past_events']} events. '
-                          'This is a simple average, not a trained or validated model.'
-                    : 'Not enough data. ${forecast['reason']}',
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const IconTile(Icons.insights_outlined),
+                  const SizedBox(height: 16),
+                  if (forecast['available']) ...[
+                    ProgressLine(forecast['baseline_attendance_probability'].toDouble()),
+                    const SizedBox(height: 16),
+                  ],
+                  Text(
+                    forecast['available']
+                        ? '${(forecast['baseline_attendance_probability'] * 100).toStringAsFixed(1)}% '
+                              'of registered people attended the last ${forecast['past_events']} events. '
+                              'This is a simple average, not a trained or validated model.'
+                        : 'Not enough data. ${forecast['reason']}',
+                    style: const TextStyle(fontSize: 15, height: 1.5),
+                  ),
+                ],
               ),
             ),
           ),
           const Heading('Free venue slots'),
-          const Text('For an event with 30 people and 90 minutes, during the next 7 days.'),
-          const SizedBox(height: 8),
+          const SmallNote('For an event with 30 people and 90 minutes, during the next 7 days.'),
           OutlinedButton.icon(
             onPressed: findSlots,
-            icon: const Icon(Icons.search),
+            icon: const Icon(Icons.search_outlined),
             label: const Text('Find available slots'),
           ),
-          if (slots != null && slots!.isEmpty) const EmptyNote('No free slots were found.'),
-          for (final slot in slots ?? <Json>[])
-            ListTile(
-              leading: const Icon(Icons.event_available, color: ocean),
-              title: Text(slot['venue_name']),
-              subtitle: Text(dateText(slot['starts_at'])),
-            ),
+          const SizedBox(height: 16),
+          if (slots != null && slots!.isEmpty)
+            const EmptyNote('No free slots were found.', icon: Icons.event_busy_outlined),
+          if (slots != null && slots!.isNotEmpty)
+            Panel.rows([
+              for (final slot in slots!)
+                Tile(
+                  leading: const IconTile(Icons.event_available_outlined),
+                  title: Text(slot['venue_name']),
+                  subtitle: Text(dateText(slot['starts_at'])),
+                ),
+            ]),
         ];
       },
     );

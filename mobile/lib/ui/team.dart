@@ -24,12 +24,13 @@ class MyTeamsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('My team')),
+      appBar: header('My team'),
       body: DataView<List<Json>>(
         name: 'clubs',
         load: () => EventApi.instance.getList('/organizations'),
         builder: (clubs, _) => [
-          if (clubs.isEmpty) const EmptyNote('You are not in a team yet.'),
+          if (clubs.isEmpty)
+            const EmptyNote('You are not in a team yet.', icon: Icons.groups_outlined),
           for (final club in clubs) clubCard(context, club),
         ],
       ),
@@ -38,18 +39,18 @@ class MyTeamsPage extends StatelessWidget {
 
   Widget clubCard(BuildContext context, Json club) {
     final canManage = club['access'] == 'leader' || club['access'] == 'admin';
-    return Card(
-      child: ListTile(
-        title: Text(club['name']),
-        subtitle: Text(
-          canManage
-              ? 'Add people and choose what they can do'
-              : 'Only the main organizer can manage this team',
-        ),
-        trailing: canManage ? const Icon(Icons.chevron_right) : null,
-        onTap: canManage ? () => openPage(context, TeamPage(club)) : null,
+    final row = Tile(
+      leading: const IconTile(Icons.groups_outlined),
+      title: Text(club['name']),
+      subtitle: Text(
+        canManage
+            ? 'Add people and choose what they can do'
+            : 'Only the main organizer can manage this team',
       ),
+      trailing: canManage ? const Icon(Icons.chevron_right_outlined) : null,
     );
+    if (!canManage) return Panel(child: row);
+    return PressCard(onTap: () => openPage(context, TeamPage(club)), child: row);
   }
 }
 
@@ -92,7 +93,7 @@ class TeamPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(club['name'])),
+      appBar: header(club['name']),
       body: DataView<List<Json>>(
         load: () => EventApi.instance.getList(path),
         builder: (team, reload) => [
@@ -101,11 +102,13 @@ class TeamPage extends StatelessWidget {
             icon: const Icon(Icons.person_add_outlined),
             label: const Text('Add a person'),
           ),
-          const SizedBox(height: 8),
-          if (team.isEmpty) const EmptyNote('Nobody is in this team yet.'),
+          const SizedBox(height: 24),
+          if (team.isEmpty)
+            const EmptyNote('Nobody is in this team yet.', icon: Icons.groups_outlined),
           for (final person in team)
-            Card(
-              child: ListTile(
+            Panel(
+              child: Tile(
+                leading: Avatar(person['name']),
                 title: Text(person['name']),
                 subtitle: Text('${person['email']}\n${accessNames[person['access']]}'),
                 // Only an administrator can change a main organizer.
@@ -121,7 +124,7 @@ class TeamPage extends StatelessWidget {
                           ),
                           PopupMenuItem(
                             value: () => remove(context, person, reload),
-                            child: const Text('Remove from team'),
+                            child: const Text('Remove from team', style: TextStyle(color: danger)),
                           ),
                         ],
                       ),
@@ -151,7 +154,7 @@ class _PersonDialogState extends State<PersonDialog> {
 
   Widget field(String label, void Function(String text) onChanged) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 16),
       child: TextField(
         decoration: InputDecoration(labelText: label),
         onChanged: onChanged,
@@ -171,9 +174,9 @@ class _PersonDialogState extends State<PersonDialog> {
             if (isNew) ...[
               const Text(
                 'If the e-mail already has an account, you can leave name and password empty.',
-                style: TextStyle(color: muted),
+                style: quietText,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 16),
               field('E-mail', (text) => email = text.trim()),
               field('Name', (text) => name = text.trim()),
               field('First password (8+ characters)', (text) => password = text),
@@ -188,8 +191,8 @@ class _PersonDialogState extends State<PersonDialog> {
                       RadioListTile<String>(
                         contentPadding: EdgeInsets.zero,
                         value: option,
-                        title: Text(accessNames[option]!),
-                        subtitle: Text(accessHelp[option]!),
+                        title: Text(accessNames[option]!, style: rowTitle),
+                        subtitle: Text(accessHelp[option]!, style: quietText),
                       ),
                 ],
               ),

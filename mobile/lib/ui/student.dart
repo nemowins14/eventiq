@@ -33,12 +33,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
           TextField(
             decoration: const InputDecoration(
               hintText: 'Search by title or category',
-              prefixIcon: Icon(Icons.search),
+              prefixIcon: Icon(Icons.search_outlined),
             ),
             onChanged: (text) => setState(() => search = text),
           ),
           const SizedBox(height: 24),
-          if (found.isEmpty) const EmptyNote('No events found.'),
+          if (found.isEmpty) const EmptyNote('No events found.', icon: Icons.search_off_outlined),
           for (final event in found)
             EventCard(
               event,
@@ -53,6 +53,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 }
 
+/// How full an event is, from 0 to 1.
+double seatsTaken(Json event) => 1 - (event['places_left'] as int) / (event['capacity'] as int);
+
 class EventCard extends StatelessWidget {
   final Json event;
   final VoidCallback onTap;
@@ -60,47 +63,46 @@ class EventCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: PressCard(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CategoryIcon(event['category']),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(event['title'], style: cardTitle),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${event['category']}  •  ${event['organization_name']}',
-                          style: quietText,
-                        ),
-                      ],
-                    ),
+    return PressCard(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CategoryIcon(event['category']),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(event['title'], style: cardTitle),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${event['category']}  •  ${event['organization_name']}',
+                        style: quietText,
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              detail(Icons.schedule_outlined, dateText(event['starts_at']), strong: true),
-              const SizedBox(height: 8),
-              detail(
-                Icons.place_outlined,
-                '${event['venue_name']}  •  '
-                '${event['places_left']} of ${event['capacity']} seats left',
-              ),
-              const SizedBox(height: 16),
-              StatusLabel(event['status']),
-            ],
-          ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            detail(Icons.schedule_outlined, dateText(event['starts_at']), strong: true),
+            const SizedBox(height: 8),
+            detail(
+              Icons.place_outlined,
+              '${event['venue_name']}  •  '
+              '${event['places_left']} of ${event['capacity']} seats left',
+            ),
+            const SizedBox(height: 12),
+            ProgressLine(seatsTaken(event)),
+            const SizedBox(height: 16),
+            StatusLabel(event['status']),
+          ],
         ),
       ),
     );
@@ -126,7 +128,8 @@ class EventCard extends StatelessWidget {
 /// A picture for the category, because events have no photos. Decoration only.
 class CategoryIcon extends StatelessWidget {
   final String category;
-  const CategoryIcon(this.category, {super.key});
+  final bool onNavy;
+  const CategoryIcon(this.category, {this.onNavy = false, super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -143,8 +146,11 @@ class CategoryIcon extends StatelessWidget {
       child: Container(
         width: 56,
         height: 56,
-        decoration: BoxDecoration(color: navy, borderRadius: BorderRadius.circular(corner)),
-        child: Icon(icon, size: 28, color: sky),
+        decoration: BoxDecoration(
+          color: onNavy ? sky : navy,
+          borderRadius: BorderRadius.circular(corner),
+        ),
+        child: Icon(icon, size: 28, color: onNavy ? navy : sky),
       ),
     );
   }
@@ -171,25 +177,43 @@ class EventDetailsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Event details')),
+      appBar: header('Event details'),
       body: DataView<Json>(
         load: () async => await EventApi.instance.get('/events/${event['id']}'),
         builder: (event, reload) => [
-          Text(
-            event['title'],
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: ink),
+          NavyPanel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: CategoryIcon(event['category'], onNavy: true),
+                ),
+                const SizedBox(height: 24),
+                Text(event['title'], style: bigTitle.copyWith(color: Colors.white)),
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          InfoLine(Icons.schedule, 'When', dateText(event['starts_at'])),
-          InfoLine(Icons.place_outlined, 'Where', event['venue_name']),
-          InfoLine(Icons.groups_outlined, 'Organized by', event['organization_name']),
-          InfoLine(
-            Icons.event_seat_outlined,
-            'Seats left',
-            '${event['places_left']} of ${event['capacity']}',
-          ),
+          Panel.rows([
+            InfoLine(Icons.schedule_outlined, 'When', dateText(event['starts_at'])),
+            InfoLine(Icons.place_outlined, 'Where', event['venue_name']),
+            InfoLine(Icons.groups_outlined, 'Organized by', event['organization_name']),
+            Column(
+              children: [
+                InfoLine(
+                  Icons.event_seat_outlined,
+                  'Seats left',
+                  '${event['places_left']} of ${event['capacity']}',
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: ProgressLine(seatsTaken(event)),
+                ),
+              ],
+            ),
+          ]),
           const Heading('About this event'),
-          Text(event['description']),
+          Text(event['description'], style: const TextStyle(fontSize: 16, height: 1.55)),
           const SizedBox(height: 24),
           ActionButton(
             event['places_left'] == 0 ? 'Join waiting list' : 'Register for event',
@@ -209,12 +233,7 @@ class InfoLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, color: ocean),
-      title: Text(value),
-      subtitle: Text(label),
-    );
+    return Tile(leading: IconTile(icon), title: Text(value), subtitle: Text(label));
   }
 }
 
@@ -245,7 +264,11 @@ class TicketsPage extends StatelessWidget {
       load: () => EventApi.instance.getList('/registrations/me'),
       builder: (tickets, reload) => [
         const Heading('My tickets'),
-        if (tickets.isEmpty) const EmptyNote('Register for an event to get your first ticket.'),
+        if (tickets.isEmpty)
+          const EmptyNote(
+            'Register for an event to get your first ticket.',
+            icon: Icons.confirmation_num_outlined,
+          ),
         for (final ticket in tickets) ticketCard(context, ticket, reload),
       ],
     );
@@ -254,43 +277,98 @@ class TicketsPage extends StatelessWidget {
   Widget ticketCard(BuildContext context, Json ticket, Future<void> Function() reload) {
     final checkedIn = ticket['checked_in_at'] != null;
     final open = ticket['event_status'] == 'published';
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+    final actions = [
+      if (ticket['status'] == 'confirmed' && !checkedIn && open)
+        FilledButton.icon(
+          onPressed: () => showTicket(context, ticket),
+          icon: const Icon(Icons.qr_code_outlined),
+          label: const Text('Show QR ticket'),
+        ),
+      if (ticket['status'] != 'cancelled' && !checkedIn && open)
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: danger),
+          onPressed: () => cancel(context, ticket, reload),
+          child: const Text('Cancel'),
+        ),
+      if (checkedIn)
+        FilledButton.icon(
+          onPressed: () => showFeedbackDialog(context, ticket),
+          icon: const Icon(Icons.star_outline),
+          label: const Text('Checked in. Give feedback'),
+        ),
+    ];
+    return Panel(
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ListTile(
-            title: Text(ticket['event_title'], style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text('${dateText(ticket['starts_at'])}\n${ticket['venue_name']}'),
-            trailing: StatusLabel(
-              ticket['event_status'] == 'completed' ? 'completed' : ticket['status'],
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const IconTile(Icons.confirmation_num_outlined, size: 56),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(ticket['event_title'], style: cardTitle),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${dateText(ticket['starts_at'])}\n${ticket['venue_name']}',
+                            style: quietText,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                StatusLabel(ticket['event_status'] == 'completed' ? 'completed' : ticket['status']),
+              ],
             ),
           ),
-          OverflowBar(
-            alignment: MainAxisAlignment.end,
-            children: [
-              if (ticket['status'] == 'confirmed' && !checkedIn && open)
-                TextButton.icon(
-                  onPressed: () => showTicket(context, ticket),
-                  icon: const Icon(Icons.qr_code),
-                  label: const Text('Show QR ticket'),
-                ),
-              if (ticket['status'] != 'cancelled' && !checkedIn && open)
-                TextButton(
-                  onPressed: () => cancel(context, ticket, reload),
-                  child: const Text('Cancel'),
-                ),
-              if (checkedIn)
-                TextButton.icon(
-                  onPressed: () => showFeedbackDialog(context, ticket),
-                  icon: const Icon(Icons.star_outline),
-                  label: const Text('Checked in. Give feedback'),
-                ),
-            ],
-          ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 24, child: CustomPaint(painter: TearLinePainter())),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: OverflowBar(
+                spacing: 8,
+                overflowSpacing: 8,
+                alignment: MainAxisAlignment.spaceBetween,
+                children: actions,
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
+}
+
+/// The dashed line and the two round cuts that make a card look like a paper ticket.
+class TearLinePainter extends CustomPainter {
+  const TearLinePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final middle = size.height / 2;
+    final cut = Paint()..color = mist;
+    canvas.drawCircle(Offset(0, middle), middle, cut);
+    canvas.drawCircle(Offset(size.width, middle), middle, cut);
+    final dash = Paint()
+      ..color = const Color(0xFFB9C1DD)
+      ..strokeWidth = 1.5;
+    for (var x = 24.0; x < size.width - 24; x += 12) {
+      canvas.drawLine(Offset(x, middle), Offset(x + 6, middle), dash);
+    }
+  }
+
+  @override
+  bool shouldRepaint(TearLinePainter oldDelegate) => false;
 }
 
 /// The QR code contains only the random ticket code, never personal data.
@@ -298,17 +376,41 @@ void showTicket(BuildContext context, Json ticket) {
   showDialog(
     context: context,
     builder: (dialog) => AlertDialog(
-      title: Text(ticket['event_title']),
+      scrollable: true,
+      insetPadding: const EdgeInsets.all(16), // a large code also on a small phone
+      title: Text(ticket['event_title'], textAlign: TextAlign.center),
       content: SizedBox(
         width: 260,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            QrImageView(data: ticket['ticket_code'], size: 230, backgroundColor: Colors.white),
+            Container(
+              width: 236,
+              height: 236,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: sky, width: 3),
+              ),
+              child: QrImageView(
+                data: ticket['ticket_code'],
+                size: 206,
+                backgroundColor: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Show this code at the entrance.',
+              textAlign: TextAlign.center,
+              style: rowTitle,
+            ),
             const SizedBox(height: 8),
-            const Text('Show this code at the entrance.'),
-            const SizedBox(height: 8),
-            SelectableText(ticket['ticket_code'], style: const TextStyle(fontSize: 12)),
+            SelectableText(
+              ticket['ticket_code'],
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: slate),
+            ),
           ],
         ),
       ),
@@ -324,22 +426,35 @@ void showFeedbackDialog(BuildContext context, Json ticket) {
     context: context,
     builder: (dialog) => StatefulBuilder(
       builder: (_, refresh) => AlertDialog(
-        title: const Text('How was the event?'),
+        scrollable: true,
+        title: const Text('How was the event?', textAlign: TextAlign.center),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Wrap(
-              children: [
-                for (var star = 1; star <= 5; star++)
-                  IconButton(
-                    tooltip: '$star stars',
-                    onPressed: () => refresh(() => rating = star),
-                    icon: Icon(star <= rating ? Icons.star : Icons.star_border, color: ocean),
-                  ),
-              ],
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(color: navy, borderRadius: BorderRadius.circular(corner)),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                children: [
+                  for (var star = 1; star <= 5; star++)
+                    IconButton(
+                      tooltip: '$star stars',
+                      onPressed: () => refresh(() => rating = star),
+                      icon: AnimatedScale(
+                        scale: star <= rating ? 1.2 : 0.95,
+                        duration: Duration(
+                          milliseconds: MediaQuery.disableAnimationsOf(context) ? 0 : 180,
+                        ),
+                        child: Icon(star <= rating ? Icons.star : Icons.star_border, color: orange),
+                      ),
+                    ),
+                ],
+              ),
             ),
+            const SizedBox(height: 16),
             const Text('The organizers see your rating and comment without your name.'),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             TextField(
               decoration: const InputDecoration(labelText: 'Comment (optional)'),
               onChanged: (text) => comment = text,
@@ -384,19 +499,24 @@ class NotificationsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Notifications')),
+      appBar: header('Notifications'),
       body: DataView<List<Json>>(
         load: load,
         builder: (notes, _) => [
-          if (notes.isEmpty) const EmptyNote('No notifications yet.'),
+          if (notes.isEmpty)
+            const EmptyNote('No notifications yet.', icon: Icons.notifications_none_outlined),
           for (final note in notes)
-            Card(
-              color: note['seen'] ? null : pale,
-              child: ListTile(
-                leading: Icon(
-                  note['seen'] ? Icons.notifications_none : Icons.notifications_active,
-                  color: ocean,
-                ),
+            Panel(
+              color: note['seen'] ? Colors.white : skyTint,
+              child: Tile(
+                leading: note['seen']
+                    ? const IconTile(Icons.notifications_none_outlined)
+                    : const CircleAvatar(
+                        radius: 22,
+                        backgroundColor: sky,
+                        foregroundColor: navy,
+                        child: Icon(Icons.notifications_active_outlined),
+                      ),
                 title: Text(note['title']),
                 subtitle: Text('${note['message']}\n${dateText(note['created_at'])}'),
               ),
@@ -432,29 +552,41 @@ class ProfilePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final user = EventApi.instance.user!;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: pagePadding(context),
       children: [
-        const Heading('My profile'),
-        InfoLine(Icons.person_outline, 'Name', user['name']),
-        InfoLine(Icons.mail_outline, 'E-mail', user['email']),
-        InfoLine(Icons.badge_outlined, 'Role', user['role']),
-        const SizedBox(height: 16),
+        NavyPanel(
+          child: Row(
+            children: [
+              Avatar(user['name'], size: 72),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Text('My profile', style: bigTitle.copyWith(color: Colors.white)),
+              ),
+            ],
+          ),
+        ),
+        Panel.rows([
+          InfoLine(Icons.person_outline, 'Name', user['name']),
+          InfoLine(Icons.mail_outline, 'E-mail', user['email']),
+          InfoLine(Icons.badge_outlined, 'Role', user['role']),
+        ]),
+        const SizedBox(height: 8),
         if (!isOnlineVersion)
           OutlinedButton.icon(
             onPressed: () => showServerDialog(context),
-            icon: const Icon(Icons.settings_ethernet),
+            icon: const Icon(Icons.settings_ethernet_outlined),
             label: const Text('Backend address'),
           ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: () => changePassword(context),
           icon: const Icon(Icons.lock_outline),
           label: const Text('Change password'),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: onLogout,
-          icon: const Icon(Icons.logout),
+          icon: const Icon(Icons.logout_outlined),
           label: const Text('Log out'),
         ),
       ],

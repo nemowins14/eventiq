@@ -49,7 +49,12 @@ class _EventIQAppState extends State<EventIQApp> {
   }
 
   Widget firstPage() {
-    if (!ready) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (!ready) {
+      return const Scaffold(
+        backgroundColor: navy,
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
     if (EventApi.instance.token == null) return AuthPage(onSuccess: () => setState(() {}));
     return HomePage(onLogout: logout);
   }
@@ -152,10 +157,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         actions: [
           IconButton(
             tooltip: 'Notifications',
-            icon: Badge(
-              isLabelVisible: news > 0,
-              label: Text(news > 9 ? '9+' : '$news'),
-              child: const Icon(Icons.notifications_none),
+            icon: TweenAnimationBuilder<double>(
+              // The bell moves a little when the number changes.
+              key: ValueKey(news),
+              tween: Tween(begin: news > 0 ? 0.7 : 1, end: 1),
+              duration: Duration(milliseconds: MediaQuery.disableAnimationsOf(context) ? 0 : 500),
+              curve: Curves.elasticOut,
+              builder: (_, size, child) => Transform.scale(scale: size, child: child),
+              child: Badge(
+                isLabelVisible: news > 0,
+                label: Text(news > 9 ? '9+' : '$news'),
+                child: const Icon(Icons.notifications_none_outlined),
+              ),
             ),
             onPressed: openNews,
           ),

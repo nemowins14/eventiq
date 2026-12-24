@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/styles.dart';
+import 'student.dart';
 import 'team.dart';
 
 class AdminPage extends StatelessWidget {
@@ -32,46 +33,56 @@ class AdminPage extends StatelessWidget {
         }
 
         return [
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.manage_accounts_outlined, color: ocean),
-              title: const Text('Accounts'),
-              subtitle: const Text('See all e-mails, block people or remove access'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => openPage(context, const AccountsPage()),
+          PressCard(
+            onTap: () => openPage(context, const AccountsPage()),
+            child: const Tile(
+              leading: IconTile(Icons.manage_accounts_outlined),
+              title: Text('Accounts'),
+              subtitle: Text('See all e-mails, block people or remove access'),
+              trailing: Icon(Icons.chevron_right_outlined),
             ),
           ),
           const Heading('Event approval queue'),
-          if (pending.isEmpty) const EmptyNote('No events are waiting for approval.'),
+          if (pending.isEmpty)
+            const EmptyNote('No events are waiting for approval.', icon: Icons.task_alt_outlined),
           for (final event in pending)
-            Card(
+            Panel(
               child: Padding(
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    ListTile(
-                      title: Text(event['title']),
+                    Tile(
+                      leading: CategoryIcon(event['category']),
+                      title: Text(event['title'], style: cardTitle),
                       subtitle: Text(
                         '${event['organization_name']}\n'
                         '${dateText(event['starts_at'])}  •  ${event['venue_name']}  •  '
                         '${event['capacity']} seats',
                       ),
                     ),
-                    OverflowBar(
-                      alignment: MainAxisAlignment.end,
-                      spacing: 8,
-                      children: [
-                        TextButton(
-                          onPressed: () =>
-                              run('/admin/events/${event['id']}/reject', 'Event rejected'),
-                          child: const Text('Reject'),
-                        ),
-                        FilledButton(
-                          onPressed: () =>
-                              run('/admin/events/${event['id']}/approve', 'Event approved'),
-                          child: const Text('Approve'),
-                        ),
-                      ],
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: OverflowBar(
+                        alignment: MainAxisAlignment.end,
+                        spacing: 8,
+                        overflowSpacing: 8,
+                        children: [
+                          TextButton.icon(
+                            style: TextButton.styleFrom(foregroundColor: danger),
+                            onPressed: () =>
+                                run('/admin/events/${event['id']}/reject', 'Event rejected'),
+                            icon: const Icon(Icons.close_outlined),
+                            label: const Text('Reject'),
+                          ),
+                          FilledButton.icon(
+                            onPressed: () =>
+                                run('/admin/events/${event['id']}/approve', 'Event approved'),
+                            icon: const Icon(Icons.check_outlined),
+                            label: const Text('Approve'),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -94,12 +105,16 @@ class AdminPage extends StatelessWidget {
               });
             },
           ),
-          for (final venue in venues)
-            ListTile(
-              title: Text(venue['name']),
-              subtitle: Text(venue['building']),
-              trailing: Text('${venue['capacity']} seats'),
-            ),
+          if (venues.isNotEmpty)
+            Panel.rows([
+              for (final venue in venues)
+                Tile(
+                  leading: const IconTile(Icons.place_outlined),
+                  title: Text(venue['name']),
+                  subtitle: Text(venue['building']),
+                  trailing: Text('${venue['capacity']} seats'),
+                ),
+            ]),
 
           Heading(
             'Organizations',
@@ -112,14 +127,18 @@ class AdminPage extends StatelessWidget {
               });
             },
           ),
-          const Text('Tap an organization to manage its team.', style: TextStyle(color: muted)),
-          for (final organization in organizations)
-            ListTile(
-              title: Text(organization['name']),
-              subtitle: Text(organization['description']),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => openPage(context, TeamPage(organization)),
-            ),
+          const SmallNote('Tap an organization to manage its team.'),
+          if (organizations.isNotEmpty)
+            Panel.rows([
+              for (final organization in organizations)
+                Tile(
+                  leading: const IconTile(Icons.groups_outlined),
+                  title: Text(organization['name']),
+                  subtitle: Text(organization['description']),
+                  trailing: const Icon(Icons.chevron_right_outlined),
+                  onTap: () => openPage(context, TeamPage(organization)),
+                ),
+            ]),
         ];
       },
     );
@@ -166,7 +185,7 @@ class _AccountsPageState extends State<AccountsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Accounts')),
+      appBar: header('Accounts'),
       body: DataView<List<Json>>(
         name: 'accounts',
         load: () => EventApi.instance.getList('/admin/users'),
@@ -178,11 +197,12 @@ class _AccountsPageState extends State<AccountsPage> {
             TextField(
               decoration: const InputDecoration(
                 hintText: 'Search by e-mail or name',
-                prefixIcon: Icon(Icons.search),
+                prefixIcon: Icon(Icons.search_outlined),
               ),
               onChanged: (text) => setState(() => search = text.toLowerCase()),
             ),
-            EmptyNote('${found.length} of ${users.length} accounts'),
+            const SizedBox(height: 8),
+            SmallNote('${found.length} of ${users.length} accounts'),
             for (final user in found) accountCard(user, reload),
           ];
         },
@@ -195,8 +215,9 @@ class _AccountsPageState extends State<AccountsPage> {
       for (final club in user['clubs']) '${accessNames[club['access']]} in ${club['name']}',
     ];
     final role = user['role'] == 'admin' ? 'Administrator' : 'Student';
-    return Card(
-      child: ListTile(
+    return Panel(
+      child: Tile(
+        leading: Avatar(user['name']),
         title: Text(user['email']),
         subtitle: Text('${user['name']}\n${clubs.isEmpty ? role : clubs.join('\n')}'),
         trailing: user['role'] == 'admin'
@@ -204,19 +225,25 @@ class _AccountsPageState extends State<AccountsPage> {
             : Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (user['blocked']) const StatusLabel('blocked'),
+                  if (user['blocked']) const Flexible(child: StatusLabel('blocked')),
                   PopupMenuButton<VoidCallback>(
                     tooltip: 'Change account',
                     onSelected: (action) => action(),
                     itemBuilder: (_) => [
                       PopupMenuItem(
                         value: () => setBlocked(user, !user['blocked'], reload),
-                        child: Text(user['blocked'] ? 'Unblock' : 'Block'),
+                        child: Text(
+                          user['blocked'] ? 'Unblock' : 'Block',
+                          style: TextStyle(color: user['blocked'] ? null : danger),
+                        ),
                       ),
                       for (final club in user['clubs'])
                         PopupMenuItem(
                           value: () => removeAccess(user, club, reload),
-                          child: Text('Remove access to ${club['name']}'),
+                          child: Text(
+                            'Remove access to ${club['name']}',
+                            style: const TextStyle(color: danger),
+                          ),
                         ),
                     ],
                   ),
