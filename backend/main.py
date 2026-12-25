@@ -172,6 +172,7 @@ def event_json(db, event, registered=None, access=None):
         "organization_id": event.organization_id,
         "organization_name": event.organization.name,
         "access": access,
+        "registration_open": event.status == "published" and event.starts_at > now(),
     }
 
 
@@ -187,15 +188,16 @@ def event_list(db, query, clubs=None):
                        (clubs or {}).get(event.organization_id)) for event in events]
 
 
-def registration_json(registration):
+def registration_json(registration, feedback_given=False):
     event = registration.event
     return {
         "id": registration.registration_id, "status": registration.status,
         "ticket_code": registration.ticket_code,
         "checked_in_at": time_text(registration.checked_in_at),
         "event_id": event.event_id, "event_title": event.title, "event_status": event.status,
-        "starts_at": time_text(event.starts_at),
+        "starts_at": time_text(event.starts_at), "ends_at": time_text(event.ends_at),
         "venue_name": event.venue.name if event.venue else "Venue to be announced",
+        "feedback_given": feedback_given,
     }
 
 
@@ -306,7 +308,11 @@ def one_event(event_id: int, user: User = Depends(current_user), db: Session = D
     access = access_to(db, user, event.organization_id)
     if event.status != "published" and access is None:
         raise HTTPException(404, "Event not found")
-    return event_json(db, event, access=access)
+    mine = db.scalar(select(Registration).where(
+        Registration.event_id == event_id, Registration.user_id == user.user_id,
+        Registration.status != "cancelled"))
+    return {**event_json(db, event, access=access),
+            "my_registration": registration_json(mine) if mine else None}
 
 
 @app.post("/events", status_code=201)
@@ -445,7 +451,9 @@ def my_registrations(user: User = Depends(current_user), db: Session = Depends(g
     registrations = db.scalars(select(Registration).join(Event).where(
         Registration.user_id == user.user_id).order_by(Event.starts_at.desc()).options(
         joinedload(Registration.event).joinedload(Event.venue)))
-    return [registration_json(registration) for registration in registrations]
+    rated = set(db.scalars(select(Feedback.event_id).where(Feedback.user_id == user.user_id)))
+    return [registration_json(registration, registration.event_id in rated)
+            for registration in registrations]
 
 
 @app.post("/registrations/{registration_id}/cancel")

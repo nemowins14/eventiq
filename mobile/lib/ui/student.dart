@@ -174,6 +174,56 @@ class EventDetailsPage extends StatelessWidget {
     await reload();
   }
 
+  /// The register button, or what to show when it would not work.
+  List<Widget> registrationPart(BuildContext context, Json event, Future<void> Function() reload) {
+    final mine = event['my_registration'] as Json?;
+    if (mine == null) {
+      if (event['registration_open'] == false) {
+        return const [
+          EmptyNote(
+            'Registration is closed for this event.',
+            icon: Icons.event_busy_outlined,
+          ),
+        ];
+      }
+      return [
+        ActionButton(
+          event['places_left'] == 0 ? 'Join waiting list' : 'Register for event',
+          onPressed: () => register(reload),
+        ),
+      ];
+    }
+    final waiting = mine['status'] == 'waitlist';
+    final checkedIn = mine['checked_in_at'] != null;
+    return [
+      Panel(
+        child: Tile(
+          leading: IconTile(
+            waiting ? Icons.hourglass_empty_outlined : Icons.check_circle_outline,
+          ),
+          title: Text(
+            waiting
+                ? 'You are on the waiting list'
+                : checkedIn
+                ? 'You checked in'
+                : 'You are registered',
+          ),
+          subtitle: Text(
+            waiting
+                ? 'You will get a notification if a seat is free.'
+                : 'Your ticket is in My tickets.',
+          ),
+        ),
+      ),
+      if (!waiting && !checkedIn && event['status'] == 'published')
+        FilledButton.icon(
+          onPressed: () => showTicket(context, mine),
+          icon: const Icon(Icons.qr_code_outlined),
+          label: const Text('Show QR ticket'),
+        ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -215,10 +265,7 @@ class EventDetailsPage extends StatelessWidget {
           const Heading('About this event'),
           Text(event['description'], style: const TextStyle(fontSize: 16, height: 1.55)),
           const SizedBox(height: 24),
-          ActionButton(
-            event['places_left'] == 0 ? 'Join waiting list' : 'Register for event',
-            onPressed: () => register(reload),
-          ),
+          ...registrationPart(context, event, reload),
         ],
       ),
     );
@@ -257,6 +304,32 @@ class TicketsPage extends StatelessWidget {
     await reload();
   }
 
+  /// Cancelled, closed or already finished.
+  bool isOver(Json ticket) {
+    final end = ticket['ends_at'] as String?;
+    return ticket['status'] == 'cancelled' ||
+        ticket['event_status'] != 'published' ||
+        (end != null && DateTime.parse(end).isBefore(DateTime.now()));
+  }
+
+  /// Upcoming tickets with the soonest first, then older ones with the latest first.
+  List<Widget> sortedTickets(
+    BuildContext context,
+    List<Json> tickets,
+    Future<void> Function() reload,
+  ) {
+    int byStart(Json a, Json b) => (a['starts_at'] as String).compareTo(b['starts_at']);
+    final upcoming = tickets.where((ticket) => !isOver(ticket)).toList()..sort(byStart);
+    final older = tickets.where(isOver).toList()..sort((a, b) => byStart(b, a));
+    return [
+      if (upcoming.isEmpty)
+        const EmptyNote('No upcoming events.', icon: Icons.confirmation_num_outlined),
+      for (final ticket in upcoming) ticketCard(context, ticket, reload),
+      if (older.isNotEmpty) const Heading('Past and cancelled'),
+      for (final ticket in older) ticketCard(context, ticket, reload),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return DataView<List<Json>>(
@@ -268,8 +341,9 @@ class TicketsPage extends StatelessWidget {
           const EmptyNote(
             'Register for an event to get your first ticket.',
             icon: Icons.confirmation_num_outlined,
-          ),
-        for (final ticket in tickets) ticketCard(context, ticket, reload),
+          )
+        else
+          ...sortedTickets(context, tickets, reload),
       ],
     );
   }
@@ -290,9 +364,21 @@ class TicketsPage extends StatelessWidget {
           onPressed: () => cancel(context, ticket, reload),
           child: const Text('Cancel'),
         ),
-      if (checkedIn)
+      if (checkedIn && ticket['feedback_given'] == true)
+        const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.check_circle_outline, color: success),
+            SizedBox(width: 8),
+            Flexible(child: Text('Feedback sent', style: rowTitle)),
+          ],
+        )
+      else if (checkedIn)
         FilledButton.icon(
-          onPressed: () => showFeedbackDialog(context, ticket),
+          onPressed: () async {
+            await showFeedbackDialog(context, ticket);
+            await reload();
+          },
           icon: const Icon(Icons.star_outline),
           label: const Text('Checked in. Give feedback'),
         ),
@@ -419,10 +505,10 @@ void showTicket(BuildContext context, Json ticket) {
   );
 }
 
-void showFeedbackDialog(BuildContext context, Json ticket) {
-  var rating = 5;
+Future<void> showFeedbackDialog(BuildContext context, Json ticket) {
+  var rating = 0; // no stars until the person chooses
   var comment = '';
-  showDialog(
+  return showDialog(
     context: context,
     builder: (dialog) => StatefulBuilder(
       builder: (_, refresh) => AlertDialog(
@@ -452,6 +538,10 @@ void showFeedbackDialog(BuildContext context, Json ticket) {
                 ],
               ),
             ),
+            if (rating == 0) ...[
+              const SizedBox(height: 8),
+              const Text('Tap a star to rate.'),
+            ],
             const SizedBox(height: 16),
             const Text('The organizers see your rating and comment without your name.'),
             const SizedBox(height: 16),
@@ -464,16 +554,18 @@ void showFeedbackDialog(BuildContext context, Json ticket) {
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
           FilledButton(
-            onPressed: () async {
-              await attempt(
-                () => EventApi.instance.post('/registrations/${ticket['id']}/feedback', {
-                  'rating': rating,
-                  'comment': comment,
-                }),
-                'Thank you for your feedback',
-              );
-              if (dialog.mounted) Navigator.pop(dialog);
-            },
+            onPressed: rating == 0
+                ? null
+                : () async {
+                    await attempt(
+                      () => EventApi.instance.post('/registrations/${ticket['id']}/feedback', {
+                        'rating': rating,
+                        'comment': comment,
+                      }),
+                      'Thank you for your feedback',
+                    );
+                    if (dialog.mounted) Navigator.pop(dialog);
+                  },
             child: const Text('Send'),
           ),
         ],

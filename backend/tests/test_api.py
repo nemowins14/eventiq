@@ -432,3 +432,40 @@ def test_people_without_permission_are_refused(api, person):
         api.post("/admin/venues", json={"name": "Room", "capacity": 5}, headers=headers),
     ]
     assert [answer.status_code for answer in attempts] == [403] * len(attempts)
+
+
+def test_event_page_shows_my_registration(api):
+    student = login(api, "student")
+    event = api.get("/events/1", headers=student).json()
+    assert event["my_registration"] is None and event["registration_open"]
+
+    ticket = register(api, 1, student).json()
+    mine = api.get("/events/1", headers=student).json()["my_registration"]
+    assert (mine["status"], mine["ticket_code"]) == ("confirmed", ticket["ticket_code"])
+    other = api.get("/events/1", headers=sign_up(api, "other")).json()
+    assert other["my_registration"] is None
+
+    api.post(f"/registrations/{ticket['id']}/cancel", headers=student)
+    assert api.get("/events/1", headers=student).json()["my_registration"] is None
+
+
+def test_started_event_is_closed_for_registration(api):
+    student = login(api, "student")
+    with db.Session(db.engine) as session:
+        session.get(db.Event, 1).starts_at = main.now() - timedelta(minutes=5)
+        session.commit()
+    assert not api.get("/events/1", headers=student).json()["registration_open"]
+    assert register(api, 1, student).status_code == 400
+
+
+def test_tickets_say_when_feedback_was_given(api):
+    organizer, student = login(api, "organizer"), login(api, "student")
+    ticket = register(api, 1, student).json()
+    scan(api, 1, ticket["ticket_code"], organizer)
+
+    def given():
+        return api.get("/registrations/me", headers=student).json()[0]["feedback_given"]
+
+    assert given() is False
+    api.post(f"/registrations/{ticket['id']}/feedback", json={"rating": 4}, headers=student)
+    assert given() is True
