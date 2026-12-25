@@ -17,9 +17,11 @@ class DiscoverPage extends StatefulWidget {
 
 class _DiscoverPageState extends State<DiscoverPage> {
   String search = '';
+  String? category; // null shows every category
 
   bool matches(Json event) {
-    return '${event['title']} ${event['category']}'.toLowerCase().contains(search.toLowerCase());
+    return (category == null || event['category'] == category) &&
+        '${event['title']} ${event['category']}'.toLowerCase().contains(search.toLowerCase());
   }
 
   @override
@@ -28,8 +30,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
       name: 'events',
       load: () => EventApi.instance.getList('/events'),
       builder: (events, reload) {
+        final categories = {for (final event in events) event['category'] as String}.toList()
+          ..sort();
+        if (!categories.contains(category)) category = null;
         final found = events.where(matches).toList();
+        final everything = search.isEmpty && category == null;
+
+        Future<void> open(Json event) async {
+          await openPage(context, EventDetailsPage(event));
+          reload();
+        }
+
         return [
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 16),
+            child: Semantics(
+              header: true,
+              child: Text("What's on", style: bigTitle.copyWith(fontSize: 32, color: navy)),
+            ),
+          ),
           TextField(
             decoration: const InputDecoration(
               hintText: 'Search by title or category',
@@ -37,18 +56,83 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ),
             onChanged: (text) => setState(() => search = text),
           ),
-          const SizedBox(height: 24),
-          if (found.isEmpty) const EmptyNote('No events found.', icon: Icons.search_off_outlined),
-          for (final event in found)
-            EventCard(
-              event,
-              onTap: () async {
-                await openPage(context, EventDetailsPage(event));
-                reload();
-              },
+          const SizedBox(height: 12),
+          if (categories.length > 1)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                spacing: 8,
+                children: [
+                  for (final name in [null, ...categories])
+                    ChoiceChip(
+                      label: Text(name ?? 'All'),
+                      selected: category == name,
+                      showCheckmark: false,
+                      selectedColor: navy,
+                      backgroundColor: Colors.white,
+                      side: BorderSide(color: category == name ? navy : line),
+                      labelStyle: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: category == name ? Colors.white : navy,
+                      ),
+                      onSelected: (_) => setState(() => category = name),
+                    ),
+                ],
+              ),
             ),
+          const SizedBox(height: 16),
+          if (found.isEmpty) const EmptyNote('No events found.', icon: Icons.search_off_outlined),
+          for (var i = 0; i < found.length; i++)
+            if (i == 0 && everything)
+              FeaturedEvent(found[i], onTap: () => open(found[i]))
+            else
+              EventCard(found[i], quiet: true, onTap: () => open(found[i])),
         ];
       },
+    );
+  }
+}
+
+/// How many seats are left, in words.
+String seatsText(Json event) => event['places_left'] == 0
+    ? 'Full, waiting list open'
+    : '${event['places_left']} of ${event['capacity']} seats left';
+
+/// The soonest event, shown large at the top of Discover.
+class FeaturedEvent extends StatelessWidget {
+  final Json event;
+  final VoidCallback onTap;
+  const FeaturedEvent(this.event, {required this.onTap, super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    const soft = TextStyle(fontSize: 15, height: 1.45, color: Colors.white);
+    return NavyPanel(
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              DateBlock(event['starts_at'], color: Colors.white, textColor: navy),
+              const Spacer(),
+              CategoryIcon(event['category'], onNavy: true),
+            ],
+          ),
+          const SizedBox(height: 32),
+          Text(event['title'], style: bigTitle.copyWith(fontSize: 30, color: Colors.white)),
+          const SizedBox(height: 8),
+          Text('${event['category']}  •  ${event['organization_name']}', style: soft),
+          Text(
+            '${dateText(event['starts_at'])}  •  ${event['venue_name']}',
+            style: soft.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 16),
+          ProgressLine(seatsTaken(event)),
+          const SizedBox(height: 8),
+          Text(seatsText(event), style: soft),
+        ],
+      ),
     );
   }
 }
@@ -59,68 +143,46 @@ double seatsTaken(Json event) => 1 - (event['places_left'] as int) / (event['cap
 class EventCard extends StatelessWidget {
   final Json event;
   final VoidCallback onTap;
-  const EventCard(this.event, {required this.onTap, super.key});
+  final bool quiet; // on Discover every event is published, so the label says nothing
+  const EventCard(this.event, {required this.onTap, this.quiet = false, super.key});
 
   @override
   Widget build(BuildContext context) {
+    final full = event['places_left'] == 0;
     return PressCard(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
+        padding: const EdgeInsets.all(16),
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                CategoryIcon(event['category']),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(event['title'], style: cardTitle),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${event['category']}  •  ${event['organization_name']}',
-                        style: quietText,
-                      ),
-                    ],
+            DateBlock(event['starts_at'], color: skyTint, textColor: navy),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(event['title'], style: cardTitle),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${dateText(event['starts_at'])}  •  ${event['venue_name']}',
+                    style: quietText.copyWith(color: ink, fontWeight: FontWeight.w600),
                   ),
-                ),
-              ],
+                  Text('${event['category']}  •  ${event['organization_name']}', style: quietText),
+                  const SizedBox(height: 12),
+                  ProgressLine(seatsTaken(event)),
+                  const SizedBox(height: 4),
+                  Text(
+                    seatsText(event),
+                    style: full ? quietText.copyWith(color: danger) : quietText,
+                  ),
+                  if (!quiet) ...[const SizedBox(height: 8), StatusLabel(event['status'])],
+                ],
+              ),
             ),
-            const SizedBox(height: 16),
-            detail(Icons.schedule_outlined, dateText(event['starts_at']), strong: true),
-            const SizedBox(height: 8),
-            detail(
-              Icons.place_outlined,
-              '${event['venue_name']}  •  '
-              '${event['places_left']} of ${event['capacity']} seats left',
-            ),
-            const SizedBox(height: 12),
-            ProgressLine(seatsTaken(event)),
-            const SizedBox(height: 16),
-            StatusLabel(event['status']),
           ],
         ),
       ),
-    );
-  }
-
-  Widget detail(IconData icon, String text, {bool strong = false}) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 20, color: navy),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            text,
-            style: strong ? quietText.copyWith(color: ink, fontWeight: FontWeight.w600) : quietText,
-          ),
-        ),
-      ],
     );
   }
 }
@@ -180,10 +242,7 @@ class EventDetailsPage extends StatelessWidget {
     if (mine == null) {
       if (event['registration_open'] == false) {
         return const [
-          EmptyNote(
-            'Registration is closed for this event.',
-            icon: Icons.event_busy_outlined,
-          ),
+          EmptyNote('Registration is closed for this event.', icon: Icons.event_busy_outlined),
         ];
       }
       return [
@@ -198,9 +257,7 @@ class EventDetailsPage extends StatelessWidget {
     return [
       Panel(
         child: Tile(
-          leading: IconTile(
-            waiting ? Icons.hourglass_empty_outlined : Icons.check_circle_outline,
-          ),
+          leading: IconTile(waiting ? Icons.hourglass_empty_outlined : Icons.check_circle_outline),
           title: Text(
             waiting
                 ? 'You are on the waiting list'
@@ -235,19 +292,30 @@ class EventDetailsPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: CategoryIcon(event['category'], onNavy: true),
+                Row(
+                  children: [
+                    DateBlock(event['starts_at'], color: Colors.white, textColor: navy),
+                    const Spacer(),
+                    CategoryIcon(event['category'], onNavy: true),
+                  ],
                 ),
-                const SizedBox(height: 24),
-                Text(event['title'], style: bigTitle.copyWith(color: Colors.white)),
+                const SizedBox(height: 32),
+                Text(event['title'], style: bigTitle.copyWith(fontSize: 30, color: Colors.white)),
+                const SizedBox(height: 8),
+                Text(
+                  '${event['category']}  •  ${event['organization_name']}',
+                  style: const TextStyle(fontSize: 15, color: Colors.white),
+                ),
               ],
             ),
           ),
           Panel.rows([
-            InfoLine(Icons.schedule_outlined, 'When', dateText(event['starts_at'])),
+            InfoLine(
+              Icons.schedule_outlined,
+              timeText(event['starts_at'], event['ends_at']),
+              dateText(event['starts_at']).split(',').first,
+            ),
             InfoLine(Icons.place_outlined, 'Where', event['venue_name']),
-            InfoLine(Icons.groups_outlined, 'Organized by', event['organization_name']),
             Column(
               children: [
                 InfoLine(
@@ -262,10 +330,9 @@ class EventDetailsPage extends StatelessWidget {
               ],
             ),
           ]),
+          ...registrationPart(context, event, reload),
           const Heading('About this event'),
           Text(event['description'], style: const TextStyle(fontSize: 16, height: 1.55)),
-          const SizedBox(height: 24),
-          ...registrationPart(context, event, reload),
         ],
       ),
     );
@@ -395,7 +462,11 @@ class TicketsPage extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const IconTile(Icons.confirmation_num_outlined, size: 56),
+                    DateBlock(
+                      ticket['starts_at'],
+                      color: isOver(ticket) ? line : navy,
+                      textColor: isOver(ticket) ? ink : Colors.white,
+                    ),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
@@ -412,8 +483,12 @@ class TicketsPage extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                StatusLabel(ticket['event_status'] == 'completed' ? 'completed' : ticket['status']),
+                if (ticket['status'] != 'confirmed' || ticket['event_status'] != 'published') ...[
+                  const SizedBox(height: 16),
+                  StatusLabel(
+                    ticket['event_status'] == 'completed' ? 'completed' : ticket['status'],
+                  ),
+                ],
               ],
             ),
           ),
@@ -538,10 +613,7 @@ Future<void> showFeedbackDialog(BuildContext context, Json ticket) {
                 ],
               ),
             ),
-            if (rating == 0) ...[
-              const SizedBox(height: 8),
-              const Text('Tap a star to rate.'),
-            ],
+            if (rating == 0) ...[const SizedBox(height: 8), const Text('Tap a star to rate.')],
             const SizedBox(height: 16),
             const Text('The organizers see your rating and comment without your name.'),
             const SizedBox(height: 16),
@@ -647,21 +719,24 @@ class ProfilePage extends StatelessWidget {
       padding: pagePadding(context),
       children: [
         NavyPanel(
-          child: Row(
+          child: Column(
             children: [
-              Avatar(user['name'], size: 72),
-              const SizedBox(width: 20),
-              Expanded(
-                child: Text('My profile', style: bigTitle.copyWith(color: Colors.white)),
+              Avatar(user['name'], size: 88),
+              const SizedBox(height: 16),
+              Text(
+                user['name'],
+                textAlign: TextAlign.center,
+                style: bigTitle.copyWith(color: Colors.white),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                capitalized(user['role']),
+                style: const TextStyle(fontSize: 15, color: Colors.white),
               ),
             ],
           ),
         ),
-        Panel.rows([
-          InfoLine(Icons.person_outline, 'Name', user['name']),
-          InfoLine(Icons.mail_outline, 'E-mail', user['email']),
-          InfoLine(Icons.badge_outlined, 'Role', user['role']),
-        ]),
+        Panel.rows([InfoLine(Icons.mail_outline, 'E-mail', user['email'])]),
         const SizedBox(height: 8),
         if (!isOnlineVersion)
           OutlinedButton.icon(

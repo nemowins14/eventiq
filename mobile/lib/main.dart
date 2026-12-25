@@ -153,6 +153,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Scaffold(
       appBar: AppBar(
         flexibleSpace: const HeaderArt(),
+        centerTitle: false,
         title: const Text('EventIQ', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
         actions: [
           IconButton(

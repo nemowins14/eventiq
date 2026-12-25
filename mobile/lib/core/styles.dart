@@ -669,7 +669,8 @@ class Panel extends StatelessWidget {
 /// A navy panel with circuit lines, for the most important part of a page.
 class NavyPanel extends StatelessWidget {
   final Widget child;
-  const NavyPanel({required this.child, super.key});
+  final VoidCallback? onTap;
+  const NavyPanel({required this.child, this.onTap, super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -687,7 +688,16 @@ class NavyPanel extends StatelessWidget {
       ),
       child: CustomPaint(
         painter: const CircuitPainter(),
-        child: Padding(padding: const EdgeInsets.all(24), child: child),
+        child: onTap == null
+            ? Padding(padding: const EdgeInsets.all(24), child: child)
+            : Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: onTap,
+                  focusColor: sky.withValues(alpha: 0.3),
+                  child: Padding(padding: const EdgeInsets.all(24), child: child),
+                ),
+              ),
       ),
     );
   }
@@ -841,21 +851,18 @@ class Heading extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 8),
+      padding: const EdgeInsets.only(top: 16, bottom: 8),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 48),
         child: Row(
           children: [
-            Container(
-              width: 4,
-              height: 24,
-              decoration: BoxDecoration(color: sky, borderRadius: BorderRadius.circular(2)),
-            ),
-            const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: navy),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: navy),
+                ),
               ),
             ),
             if (onAdd != null)
@@ -1001,7 +1008,7 @@ class StatusLabel extends StatelessWidget {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              status,
+              capitalized(status),
               style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w700),
             ),
           ),
@@ -1135,11 +1142,69 @@ AppBar header(String title) => AppBar(flexibleSpace: const HeaderArt(), title: T
 
 // ---------------------------------------------------------------- dates
 
-/// The server sends UTC. Show it in the local time of the phone.
+const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _months = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', //
+];
+
+String _clock(DateTime time) =>
+    '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+
+/// "Wed 30 Dec, 12:00". The server sends UTC. Show it in the local time of the phone.
 String dateText(String utc) {
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   final time = DateTime.parse(utc).toLocal();
-  String two(int number) => number.toString().padLeft(2, '0');
-  return '${days[time.weekday - 1]} ${time.day}/${time.month}/${time.year}, '
-      '${two(time.hour)}:${two(time.minute)}';
+  final year = time.year == DateTime.now().year ? '' : ' ${time.year}';
+  return '${_days[time.weekday - 1]} ${time.day} ${_months[time.month - 1]}$year, ${_clock(time)}';
+}
+
+/// "12:00 – 14:00", or only the start when there is no end.
+String timeText(String start, String? end) {
+  final from = _clock(DateTime.parse(start).toLocal());
+  return end == null ? from : '$from – ${_clock(DateTime.parse(end).toLocal())}';
+}
+
+/// "waitlist" becomes "Waitlist".
+String capitalized(String word) =>
+    word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}';
+
+/// The day of an event, large, like the stub of a ticket. Decoration only:
+/// the same date is always written as text next to it.
+class DateBlock extends StatelessWidget {
+  final String utc;
+  final Color color;
+  final Color textColor;
+  const DateBlock(this.utc, {this.color = navy, this.textColor = Colors.white, super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final time = DateTime.parse(utc).toLocal();
+    return ExcludeSemantics(
+      child: Container(
+        width: 64,
+        height: 72,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(corner)),
+        child: FittedBox(
+          child: Column(
+            children: [
+              Text(
+                '${time.day}',
+                style: TextStyle(
+                  fontSize: 28,
+                  height: 1,
+                  fontWeight: FontWeight.w800,
+                  color: textColor,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _months[time.month - 1],
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textColor),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
