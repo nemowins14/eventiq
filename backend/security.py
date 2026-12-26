@@ -10,6 +10,7 @@ import jwt
 
 HASH_ROUNDS = 600_000
 TOKEN_DAYS = 7
+REPORT_KEY_DAYS = 120  # one semester
 
 
 # ---------------------------------------------------------------- passwords
@@ -56,6 +57,29 @@ def read_token(token):
         return int(jwt.decode(token, SECRET, algorithms=["HS256"])["sub"])
     except (jwt.InvalidTokenError, KeyError, ValueError):
         return None
+
+
+# ---------------------------------------------------------------- keys for Power BI
+
+
+def password_mark(user):
+    """Changes with the password, so a new password also ends the old report keys."""
+    return hashlib.sha256(user.password_hash.encode()).hexdigest()[:16]
+
+
+def create_report_key(user):
+    """A key that can only read the report tables. It cannot be used to log in."""
+    expires = datetime.now(timezone.utc) + timedelta(days=REPORT_KEY_DAYS)
+    return jwt.encode({"sub": str(user.user_id), "aud": "reports", "mark": password_mark(user),
+                       "exp": expires}, SECRET, algorithm="HS256")
+
+
+def report_key_is_valid(key, user):
+    try:
+        data = jwt.decode(key, SECRET, algorithms=["HS256"], audience="reports")
+    except jwt.InvalidTokenError:
+        return False
+    return data.get("sub") == str(user.user_id) and data.get("mark") == password_mark(user)
 
 
 # ---------------------------------------------------------------- tickets

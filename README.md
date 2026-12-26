@@ -13,15 +13,20 @@ EventIQ/
 │   ├── db.py             database tables and demo data
 │   ├── schemas.py        checks the data in each request
 │   ├── security.py       passwords, login tokens, ticket codes
+│   ├── insights.py       statistics for the Insights page and Power BI
+│   ├── demo_history.py   optional: invented past events for a demonstration
 │   └── tests/test_api.py automated tests
+├── powerbi/              guide, measures and colours for Power BI
 └── mobile/               Flutter app (Dart)
     └── lib/
         ├── main.dart           starts the app, bottom menu
         ├── core/api.dart       talks to the server
         ├── core/styles.dart    colours and shared widgets
+        ├── core/charts.dart    the charts
         ├── ui/auth.dart        login, sign-up, server address
         ├── ui/student.dart     discover, tickets, feedback, profile
-        ├── ui/organizer.dart   events, check-in, feedback, tasks, insights
+        ├── ui/organizer.dart   events, check-in, feedback, tasks
+        ├── ui/insights.dart    statistics, free venues, Power BI
         ├── ui/team.dart        who can manage a club or check tickets
         └── ui/admin.dart       approvals, accounts, venues, organizations
 ```
@@ -80,6 +85,9 @@ Tap a demo account on the login screen, then **Log in**.
 | Admin | admin@eventiq.test | Admin123! |
 
 These accounts exist only on your own computer, not in the online version.
+
+To fill the Insights page with invented past events, stop the server and run
+`python demo_history.py` once in the backend folder (with the environment active).
 
 ## Who can do what
 

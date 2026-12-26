@@ -1,5 +1,5 @@
-// Screens for organizers and ticket checkers: events, event form, event management,
-// scanner and insights.
+// Screens for organizers and ticket checkers: events, event form, event management
+// and scanner.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -129,6 +129,18 @@ class _EventFormPageState extends State<EventFormPage> {
     setState(() => start = DateTime(date.year, date.month, date.day, time.hour, time.minute));
   }
 
+  /// Shows when the event ends. The server refuses an event that ends after 17:00.
+  Widget endText() {
+    final end = start.add(Duration(minutes: minutes));
+    final late = end.isAfter(DateTime(start.year, start.month, start.day, 17));
+    final time = TimeOfDay.fromDateTime(end);
+    final clock = '${time.hour}:${time.minute.toString().padLeft(2, '0')}';
+    return Text(
+      late ? 'Ends at $clock. The university closes at 17:00.' : 'Start time. Ends at $clock.',
+      style: late ? const TextStyle(color: danger, fontWeight: FontWeight.w600) : null,
+    );
+  }
+
   Future<void> submit() async {
     if (!form.currentState!.validate()) return;
     final data = {
@@ -184,7 +196,7 @@ class _EventFormPageState extends State<EventFormPage> {
               }, (value) => venueId = value),
               choice('Duration', minutes, {
                 for (final value in {30, 60, 90, 120, 180, 240, minutes}) value: '$value minutes',
-              }, (value) => minutes = value!),
+              }, (value) => setState(() => minutes = value!)),
             ];
             return [
               Panel(
@@ -198,7 +210,7 @@ class _EventFormPageState extends State<EventFormPage> {
                 child: Tile(
                   leading: const IconTile(Icons.calendar_month_outlined),
                   title: Text(dateText(start.toIso8601String())),
-                  subtitle: const Text('Start date and time'),
+                  subtitle: endText(),
                   trailing: const Icon(Icons.edit_outlined),
                 ),
               ),
@@ -656,99 +668,4 @@ class ScanFramePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(ScanFramePainter oldDelegate) => false;
-}
-
-// ---------------------------------------------------------------- Insights
-
-class InsightsPage extends StatefulWidget {
-  const InsightsPage({super.key});
-
-  @override
-  State<InsightsPage> createState() => _InsightsPageState();
-}
-
-class _InsightsPageState extends State<InsightsPage> {
-  List<Json>? slots;
-
-  /// Free slots for an event with 30 people and 90 minutes, near 12:00.
-  Future<void> findSlots() async {
-    await attempt(() async {
-      final result = await EventApi.instance.post('/scheduling/recommendations', {
-        'capacity': 30,
-        'duration_minutes': 90,
-        'preferred_hour': 12,
-        'timezone_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,
-      });
-      if (mounted) setState(() => slots = List<Json>.from(result['recommendations']));
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return DataView<List<dynamic>>(
-      name: 'insights',
-      load: () => Future.wait<dynamic>([
-        EventApi.instance.get('/insights/overview'),
-        EventApi.instance.get('/insights/attendance-forecast'),
-      ]),
-      builder: (data, _) {
-        final [totals, forecast] = data;
-        return [
-          const Heading('Overview'),
-          NumberRow(
-            NumberCard('Events', totals['events_total'], Icons.event_outlined),
-            NumberCard('Published', totals['published'], Icons.check_circle_outline),
-          ),
-          NumberRow(
-            NumberCard('Pending', totals['pending'], Icons.hourglass_empty_outlined),
-            NumberCard('Registrations', totals['registrations'], Icons.confirmation_num_outlined),
-          ),
-          const Heading('Attendance estimate'),
-          Panel(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const IconTile(Icons.insights_outlined),
-                  const SizedBox(height: 16),
-                  if (forecast['available']) ...[
-                    ProgressLine(forecast['baseline_attendance_probability'].toDouble()),
-                    const SizedBox(height: 16),
-                  ],
-                  Text(
-                    forecast['available']
-                        ? '${(forecast['baseline_attendance_probability'] * 100).toStringAsFixed(1)}% '
-                              'of registered people attended the last ${forecast['past_events']} events. '
-                              'This is a simple average, not a trained or validated model.'
-                        : 'Not enough data. ${forecast['reason']}',
-                    style: const TextStyle(fontSize: 15, height: 1.5),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const Heading('Free venue slots'),
-          const SmallNote('For an event with 30 people and 90 minutes, during the next 7 days.'),
-          OutlinedButton.icon(
-            onPressed: findSlots,
-            icon: const Icon(Icons.search_outlined),
-            label: const Text('Find available slots'),
-          ),
-          const SizedBox(height: 16),
-          if (slots != null && slots!.isEmpty)
-            const EmptyNote('No free slots were found.', icon: Icons.event_busy_outlined),
-          if (slots != null && slots!.isNotEmpty)
-            Panel.rows([
-              for (final slot in slots!)
-                Tile(
-                  leading: const IconTile(Icons.event_available_outlined),
-                  title: Text(slot['venue_name']),
-                  subtitle: Text(dateText(slot['starts_at'])),
-                ),
-            ]),
-        ];
-      },
-    );
-  }
 }

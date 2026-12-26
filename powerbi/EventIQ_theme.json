@@ -1,0 +1,12 @@
+{
+  "name": "EventIQ",
+  "dataColors": ["#0B4FA8", "#00A9E0", "#ED8B00", "#1E7A46", "#54597A", "#BFD6EE"],
+  "background": "#FFFFFF",
+  "foreground": "#1D1D1B",
+  "tableAccent": "#001871",
+  "good": "#1E7A46",
+  "neutral": "#54597A",
+  "bad": "#B3261E",
+  "minimum": "#DCEAF8",
+  "maximum": "#0B4FA8"
+}

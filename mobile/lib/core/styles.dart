@@ -1163,6 +1163,12 @@ String timeText(String start, String? end) {
   return end == null ? from : '$from – ${_clock(DateTime.parse(end).toLocal())}';
 }
 
+/// 1 becomes "Jan".
+String monthName(int month) => _months[month - 1];
+
+/// 0 becomes "Mon".
+String dayName(int day) => _days[day];
+
 /// "waitlist" becomes "Waitlist".
 String capitalized(String word) =>
     word.isEmpty ? word : '${word[0].toUpperCase()}${word.substring(1)}';

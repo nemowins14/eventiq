@@ -357,15 +357,50 @@ def test_upgrade_from_version_1_0(api):
     assert accounts["organizer@eventiq.test"]["clubs"][0]["access"] == "leader"
 
 
+@pytest.mark.parametrize("hour, minutes, status", [
+    (12, 120, 201),      # 15:00 to 17:00 in Jordan
+    (12, 121, 400),      # one minute too long
+    (15, 60, 400),       # 18:00 to 19:00
+    (8, 24 * 60, 400),   # ends the next day
+    (22, 60, 201),       # 1:00 at night in Jordan is a new day: only the closing time is checked
+])
+def test_events_end_before_the_university_closes(api, hour, minutes, status):
+    start = datetime.fromisoformat(event_data(hour=hour)["starts_at"])
+    data = event_data(hour=hour, ends_at=(start + timedelta(minutes=minutes)).isoformat())
+    organizer = login(api, "organizer")
+    answer = api.post("/events", json=data, headers=organizer)
+    assert answer.status_code == status
+    if status == 400:
+        assert "closes at 17:00" in answer.json()["detail"]
+        event_id = api.post("/events", json=event_data(), headers=organizer).json()["id"]
+        assert api.patch(f"/events/{event_id}", json=data, headers=organizer).status_code == 400
+
+
+def test_older_late_event_can_still_be_edited(api):
+    organizer = login(api, "organizer")
+    late = event_data(hour=16)
+    event_id = api.post("/events", json=event_data(), headers=organizer).json()["id"]
+    with db.Session(db.engine) as session:
+        event = session.get(db.Event, event_id)
+        event.starts_at = main.to_utc(datetime.fromisoformat(late["starts_at"]))
+        event.ends_at = main.to_utc(datetime.fromisoformat(late["ends_at"]))
+        session.commit()
+    assert api.patch(f"/events/{event_id}", json={**late, "title": "New title"}, headers=organizer).status_code == 200
+    later = event_data(hour=17)
+    assert api.patch(f"/events/{event_id}", json=later, headers=organizer).status_code == 400
+
+
 def test_insights_and_free_slots(api):
     organizer = login(api, "organizer")
     assert api.get("/insights/overview", headers=organizer).json()["events_total"] == 3
     assert api.get("/insights/attendance-forecast", headers=organizer).json()["available"] is False
     search = {"capacity": 30, "duration_minutes": 90, "preferred_hour": 16, "timezone_offset_minutes": 180}
     slots = api.post("/scheduling/recommendations", json=search, headers=organizer).json()["recommendations"]
-    assert len(slots) == 14  # two venues, seven days
+    assert len(slots) == 10  # two venues, five working days
     for slot in slots:
         start = datetime.fromisoformat(slot["starts_at"].replace("Z", "+00:00"))
+        local = start + timedelta(hours=3)
+        assert local.weekday() not in (4, 5) and local.hour == 14  # 16:00 would end after closing time
         data = event_data(venue_id=slot["venue_id"], starts_at=start.isoformat(),
                           ends_at=(start + timedelta(minutes=90)).isoformat())
         assert api.post("/events", json=data, headers=organizer).status_code == 201
@@ -469,3 +504,123 @@ def test_tickets_say_when_feedback_was_given(api):
     assert given() is False
     api.post(f"/registrations/{ticket['id']}/feedback", json={"rating": 4}, headers=student)
     assert given() is True
+
+
+# ---------------------------------------------------------------- insights and Power BI
+
+
+def finished_event(people, came=0, days_ago=10, **changes):
+    """Write a finished event with registrations directly into the database."""
+    start = (main.now() - timedelta(days=days_ago)).replace(hour=9, minute=0)
+    values = {"title": "Past event", "category": "Workshop", "capacity": 10, "organization_id": 1,
+              "status": "completed", "starts_at": start, "ends_at": start + timedelta(hours=2)}
+    with db.Session(db.engine) as session:
+        event = db.Event(**{**values, **changes})
+        session.add(event)
+        session.flush()
+        for number in range(people):
+            email = f"visitor{number}@eventiq.test"
+            person = session.query(db.User).filter_by(email=email).first()
+            if person is None:
+                person = db.User(name=f"Visitor {number}", email=email, password_hash="no$login")
+                session.add(person)
+                session.flush()
+            session.add(db.Registration(
+                event_id=event.event_id, user_id=person.user_id, status="confirmed",
+                ticket_code=security.new_ticket_code(), created_at=start - timedelta(days=2),
+                checked_in_at=start if number < came else None))
+        session.commit()
+        return event.event_id
+
+
+def test_insights_report_without_history(api):
+    data = api.get("/insights/report", headers=login(api, "organizer")).json()
+    assert data["finished_events"] == 0 and data["findings"] == [] and data["trend"] == []
+    assert data["numbers"]["attendance"] is None and data["before"] is None
+    assert [event["expected"] for event in data["coming"]] == [None, None]
+
+
+def test_insights_report_counts(api):
+    organizer = login(api, "organizer")
+    for days, came in ((5, 8), (6, 8), (7, 8)):
+        finished_event(10, came, days)
+    finished_event(10, 2, 8, category="Seminar")
+    finished_event(10, 2, 9, category="seminar", capacity=30)
+    finished_event(10, 10, 40)                      # belongs to the period before
+    finished_event(10, 10, 5, organization_id=2)    # another club
+    register(api, 1, login(api, "student"))         # a coming workshop
+
+    data = api.get("/insights/report?months=1", headers=organizer).json()
+    assert data["numbers"] == {
+        "events": 5, "registered": 50, "attended": 28, "attendance": 56, "no_shows": 22,
+        "seats_filled": 71, "rating": None, "people": 8, "returning": 100}
+    assert data["before"]["attendance"] == 100
+    assert [(row["name"], row["events"], row["attendance"]) for row in data["categories"]] == [
+        ("Workshop", 3, 80), ("Seminar", 2, 20)]
+    assert sum(row["value"] for row in data["lead_times"]) == 50
+    assert data["lead_times"][1]["value"] == 50     # two days before
+    assert sum(cell["events"] for cell in data["times"]) == 5
+    assert sum(month["attended"] for month in data["trend"]) == 28
+    titles = [finding["title"] for finding in data["findings"]]
+    assert "44% of registrations were no-shows" in titles
+    assert "Workshop events have the best attendance" in titles
+    coming = data["coming"][0]
+    assert (coming["registered"], coming["expected"], coming["based_on"]) == (1, 1, "Workshop")
+
+    assert api.get("/insights/report?months=0", headers=organizer).json()["finished_events"] == 6
+    assert api.get("/insights/report?months=0", headers=login(api, "admin")).json()["finished_events"] == 7
+    assert api.get("/insights/report?months=-1", headers=organizer).status_code == 422
+
+
+def test_insights_use_local_time(api):
+    """21:30 UTC on Sunday is already Monday in Jordan."""
+    organizer = login(api, "organizer")
+    sunday = main.now() - timedelta(days=(main.now().weekday() + 1) % 7 + 7)
+    sunday = sunday.replace(hour=21, minute=30)
+    finished_event(4, 4, starts_at=sunday, ends_at=sunday + timedelta(hours=1))
+    utc = api.get("/insights/report", headers=organizer).json()["times"]
+    jordan = api.get("/insights/report?timezone_offset_minutes=180", headers=organizer).json()["times"]
+    assert (utc[0]["day"], utc[0]["part"]) == (6, 3) and (jordan[0]["day"], jordan[0]["part"]) == (0, 0)
+
+
+@pytest.mark.parametrize("hour, part", [(8, 0), (9, 0), (10, 1), (12, 2), (13, 2), (14, 3), (15, 3)])
+def test_insights_starting_times(api, hour, part):
+    start = (main.now() - timedelta(days=5)).replace(hour=hour, minute=0)
+    finished_event(4, 4, starts_at=start, ends_at=start + timedelta(hours=1))
+    report = api.get("/insights/report", headers=login(api, "organizer")).json()
+    assert report["times"][0]["part"] == part
+
+
+@pytest.mark.parametrize("name", ["student", "member"])
+def test_students_and_ticket_checkers_get_no_report(api, name):
+    person = login(api, name)
+    assert api.get("/insights/report", headers=person).status_code == 403
+    assert api.post("/reports/key", headers=person).status_code == 403
+
+
+def test_power_bi_tables(api):
+    organizer = login(api, "organizer")
+    finished_event(3, 2, title="=1+1")
+    hidden = finished_event(1, 1, organization_id=2, title="Other club")
+    key = api.post("/reports/key", headers=organizer).json()["key"]
+    email = "organizer@eventiq.test"
+
+    events = api.get("/reports/events.csv", auth=(email, key))
+    assert events.status_code == 200 and events.headers["content-type"].startswith("text/csv")
+    assert "'=1+1" in events.text and "Other club" not in events.text
+    people = api.get("/reports/registrations.csv", auth=(email, key)).text
+    assert len(people.strip().splitlines()) == 4 and "Visitor" not in people and "@" not in people
+    assert f",{hidden}," not in people
+
+    assert api.get("/reports/users.csv", auth=(email, key)).status_code == 422
+    assert api.get("/reports/events.csv").status_code == 401
+    assert api.get("/reports/events.csv", auth=(email, "Organize123!")).status_code == 401
+    assert api.get("/reports/events.csv", auth=("student@eventiq.test", key)).status_code == 401
+    # The report key is not a login, and a login token is not a report key.
+    assert api.get("/auth/me", headers={"Authorization": f"Bearer {key}"}).status_code == 401
+    token = organizer["Authorization"].split()[1]
+    assert api.get("/reports/events.csv", auth=(email, token)).status_code == 401
+
+    change = {"old_password": "Organize123!", "new_password": "Another123!"}
+    assert api.post("/auth/password", json=change, headers=organizer).status_code == 200
+    assert api.get("/reports/events.csv", auth=(email, key)).status_code == 401

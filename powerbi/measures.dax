@@ -1,0 +1,18 @@
+// Copy each measure into Power BI: select the events table, then New measure.
+// "Finished" events only, the same rule as the Insights page of the app.
+
+Registered = CALCULATE ( SUM ( events[registered] ), events[is_finished] = 1 )
+
+Attended = CALCULATE ( SUM ( events[attended] ), events[is_finished] = 1 )
+
+Attendance rate = DIVIDE ( [Attended], [Registered] )
+
+No-shows = [Registered] - [Attended]
+
+Seats filled = DIVIDE ( [Registered], CALCULATE ( SUM ( events[capacity] ), events[is_finished] = 1 ) )
+
+Did not get a seat = CALCULATE ( SUM ( events[no_seat] ), events[is_finished] = 1 )
+
+Average rating = AVERAGE ( registrations[rating] )
+
+Different visitors = CALCULATE ( DISTINCTCOUNT ( registrations[person] ), registrations[attended] = 1 )

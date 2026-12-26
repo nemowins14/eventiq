@@ -7,6 +7,7 @@ import 'core/api.dart';
 import 'core/styles.dart';
 import 'ui/admin.dart';
 import 'ui/auth.dart';
+import 'ui/insights.dart';
 import 'ui/organizer.dart';
 import 'ui/student.dart';
 

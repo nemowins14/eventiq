@@ -7,20 +7,27 @@ Sections: 1 Setup   2 Helpers   3 Accounts   4 Events   5 Registrations
 import os
 from contextlib import asynccontextmanager
 from datetime import timedelta, timezone
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import (
+    HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicCredentials, HTTPBearer,
+)
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, joinedload
 
+import insights
 import schemas
 from db import (
     Event, Expense, Feedback, Membership, Notification, Organization,
     Registration, Task, User, Venue, get_db, now, setup_database,
 )
-from security import check_password, create_token, hash_password, new_ticket_code, read_token
+from security import (
+    REPORT_KEY_DAYS, check_password, create_report_key, create_token, hash_password,
+    new_ticket_code, read_token, report_key_is_valid,
+)
 
 # ================================================================ 1 Setup
 
@@ -258,6 +265,16 @@ def change_password(data: schemas.NewPasswordIn, user: User = Depends(current_us
 # ================================================================ 4 Events
 
 
+JORDAN = timedelta(hours=3)  # Jordan is 3 hours ahead of UTC all year
+CLOSING_HOUR = 17
+
+
+def ends_after_closing(start, end):
+    """The university closes at 17:00, so an event must end by then on the same day."""
+    midnight = (start + JORDAN).replace(hour=0, minute=0, second=0, microsecond=0)
+    return end + JORDAN > midnight + timedelta(hours=CLOSING_HOUR)
+
+
 def check_event_rules(db, data, event_id=None):
     """Rules for the time and the venue, used when creating and editing."""
     start, end = to_utc(data.starts_at), to_utc(data.ends_at)
@@ -265,6 +282,11 @@ def check_event_rules(db, data, event_id=None):
         raise HTTPException(400, "The event must end after it starts")
     if start <= now():
         raise HTTPException(400, "The event must start in the future")
+    old = db.get(Event, event_id) if event_id else None
+    same_time = old is not None and (old.starts_at, old.ends_at) == (start, end)
+    if ends_after_closing(start, end) and not same_time:  # older late events can still be edited
+        raise HTTPException(400, f"The university closes at {CLOSING_HOUR}:00. "
+                                 "Choose an earlier time or a shorter event.")
     if data.venue_id is not None:
         # The lock stops two events from booking the same venue at the same moment.
         venue = db.get(Venue, data.venue_id, with_for_update=True)
@@ -627,6 +649,50 @@ def event_insights(event_id: int, user: User = Depends(staff_user), db: Session 
     }
 
 
+def report_clubs(db, user):
+    """The clubs whose statistics this user may see. None means all of them (admin)."""
+    if user.role == "admin":
+        return None
+    clubs = [club for club, access in my_clubs(db, user).items() if LEVELS[access] >= 2]
+    if not clubs:
+        raise HTTPException(403, "Your access does not allow this")
+    return clubs
+
+
+@app.get("/insights/report")
+def insights_report(months: int = Query(6, ge=0, le=60),
+                    timezone_offset_minutes: int = Query(0, ge=-840, le=840),
+                    user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """The Insights page. The calculations are in insights.py. months=0 means all time."""
+    return insights.report(db, report_clubs(db, user), months, timezone_offset_minutes)
+
+
+@app.post("/reports/key")
+def new_report_key(user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """A read-only key for Power BI, so nobody has to type a real password there."""
+    report_clubs(db, user)
+    return {"key": create_report_key(user), "days": REPORT_KEY_DAYS}
+
+
+def report_user(credentials: HTTPBasicCredentials = Depends(HTTPBasic()),
+                db: Session = Depends(get_db)):
+    """Power BI sends the e-mail and the report key ("Basic" in its login window)."""
+    user = db.scalar(select(User).where(User.email == credentials.username.strip().lower()))
+    if user is None or user.blocked or not report_key_is_valid(credentials.password, user):
+        raise HTTPException(401, "Wrong e-mail or report key", {"WWW-Authenticate": "Basic"})
+    return staff_user(user)
+
+
+@app.get("/reports/{table}.csv")
+def report_table(table: Literal["events", "registrations"], user: User = Depends(report_user),
+                 db: Session = Depends(get_db)):
+    make = insights.events_table if table == "events" else insights.registrations_table
+    return Response(make(db, report_clubs(db, user)), media_type="text/csv; charset=utf-8",
+                    headers={"Cache-Control": "no-store"})
+
+
+# The next two are for version 1.2 of the app.
+
 @app.get("/insights/overview")
 def overview(user: User = Depends(staff_user), db: Session = Depends(get_db)):
     events = my_events(user, db)
@@ -663,19 +729,26 @@ def attendance_forecast(user: User = Depends(staff_user), db: Session = Depends(
 @app.post("/scheduling/recommendations")
 def free_slots(data: schemas.SlotSearchIn, user: User = Depends(staff_user),
                db: Session = Depends(get_db)):
-    """Look for free venues during the next seven days, near the preferred hour."""
+    """Look for free venues in the next seven days, near the preferred hour.
+
+    Only while the university is open: Sunday to Thursday, 8:00 to 17:00.
+    """
     offset = timedelta(minutes=data.timezone_offset_minutes)
     today = (now() + offset).replace(hour=0, minute=0, second=0, microsecond=0)
     venues = db.scalars(select(Venue).where(
         Venue.capacity >= data.capacity).order_by(Venue.capacity)).all()  # best fit first
     slots = []
     for day in range(1, 8):
+        date = today + timedelta(days=day)
+        if date.weekday() in (4, 5):  # Friday and Saturday
+            continue
         for venue in venues:
             for hour in (data.preferred_hour, data.preferred_hour - 2, data.preferred_hour + 2):
-                if not 8 <= hour <= 20:
-                    continue
-                start = today + timedelta(days=day, hours=hour) - offset
+                start = date + timedelta(hours=hour)
                 end = start + timedelta(minutes=data.duration_minutes)
+                if hour < 8 or end > date + timedelta(hours=CLOSING_HOUR):
+                    continue
+                start, end = start - offset, end - offset  # local time to UTC
                 if not venue_conflict(db, venue.venue_id, start, end):
                     slots.append({"venue_id": venue.venue_id, "venue_name": venue.name,
                                   "starts_at": time_text(start)})
