@@ -3,27 +3,31 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/styles.dart';
+import 'organizer.dart';
 import 'student.dart';
 import 'team.dart';
 
 class AdminPage extends StatelessWidget {
   const AdminPage({super.key});
 
-  Future<List<List<Json>>> load() {
-    return Future.wait([
+  Future<List<dynamic>> load() {
+    return Future.wait<dynamic>([
       EventApi.instance.getList('/events/mine'),
       EventApi.instance.getList('/venues'),
       EventApi.instance.getList('/organizations'),
+      EventApi.instance.get('/admin/example-events'),
     ]);
   }
 
   @override
   Widget build(BuildContext context) {
-    return DataView<List<List<Json>>>(
+    return DataView<List<dynamic>>(
       name: 'admin',
       load: load,
       builder: (data, reload) {
-        final [events, venues, organizations] = data;
+        final events = data[0] as List<Json>, venues = data[1] as List<Json>;
+        final organizations = data[2] as List<Json>;
+        final int examples = data[3]['events'];
         final pending = events.where((event) => event['status'] == 'pending').toList();
 
         /// Send a request, show the result and load the page again.
@@ -58,7 +62,7 @@ class AdminPage extends StatelessWidget {
                       subtitle: Text(
                         '${event['organization_name']}\n'
                         '${dateText(event['starts_at'])}  •  ${event['venue_name']}  •  '
-                        '${event['capacity']} seats',
+                        '${venueSize(event)}',
                       ),
                     ),
                     Padding(
@@ -92,11 +96,15 @@ class AdminPage extends StatelessWidget {
           Heading(
             'Venues',
             onAdd: () async {
-              final values = await askTexts(context, 'New venue', ['Name', 'Building', 'Capacity']);
+              final values = await askTexts(context, 'New venue', [
+                'Name',
+                'Building',
+                'Seats (0 for an open area)',
+              ]);
               if (values == null) return;
               final capacity = int.tryParse(values[2]);
               if (capacity == null) {
-                return showMessage('Enter the capacity as a number', error: true);
+                return showMessage('Enter the seats as a number', error: true);
               }
               await run('/admin/venues', 'Venue added', {
                 'name': values[0],
@@ -111,8 +119,8 @@ class AdminPage extends StatelessWidget {
                 Tile(
                   leading: const IconTile(Icons.place_outlined),
                   title: Text(venue['name']),
-                  subtitle: Text(venue['building']),
-                  trailing: Text('${venue['capacity']} seats'),
+                  subtitle: venue['building'] == '' ? null : Text(venue['building']),
+                  trailing: Text(venue['capacity'] == 0 ? 'No limit' : venueSize(venue)),
                 ),
             ]),
 
@@ -139,6 +147,30 @@ class AdminPage extends StatelessWidget {
                   onTap: () => openPage(context, TeamPage(organization)),
                 ),
             ]),
+
+          const Heading('Example past events'),
+          SmallNote(
+            examples == 0
+                ? 'Adds invented past events and visitors, so Insights has data to show in a '
+                      'demonstration. You can remove them again.'
+                : '$examples example events with invented visitors are included in Insights. '
+                      'Remove them before real use.',
+          ),
+          OutlinedButton.icon(
+            onPressed: () async {
+              if (examples == 0) return run('/admin/example-events', 'Example events added');
+              final sure = await confirm(
+                context,
+                'Remove example events?',
+                'The $examples example events and their invented visitors are deleted. '
+                    'Real events and accounts stay.',
+                'Remove',
+              );
+              if (sure) await run('/admin/example-events/remove', 'Example events removed');
+            },
+            icon: Icon(examples == 0 ? Icons.add_outlined : Icons.delete_outline),
+            label: Text(examples == 0 ? 'Add example events' : 'Remove example events'),
+          ),
         ];
       },
     );

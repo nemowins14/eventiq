@@ -9,7 +9,8 @@ Attendance rate = DIVIDE ( [Attended], [Registered] )
 
 No-shows = [Registered] - [Attended]
 
-Seats filled = DIVIDE ( [Registered], CALCULATE ( SUM ( events[capacity] ), events[is_finished] = 1 ) )
+// Open areas have capacity 0 (no seats), so they are left out.
+Seats filled = DIVIDE ( CALCULATE ( [Registered], events[capacity] > 0 ), CALCULATE ( SUM ( events[capacity] ), events[is_finished] = 1 ) )
 
 Did not get a seat = CALCULATE ( SUM ( events[no_seat] ), events[is_finished] = 1 )
 

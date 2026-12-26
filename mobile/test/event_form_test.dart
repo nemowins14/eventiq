@@ -17,6 +17,7 @@ void main() {
         (_) async => http.Response(
           jsonEncode([
             {'id': 1, 'name': 'Club', 'access': 'organizer', 'capacity': 30},
+            {'id': 2, 'name': 'Orange Square', 'access': 'organizer', 'capacity': 0},
           ]),
           200,
         ),
@@ -49,6 +50,12 @@ void main() {
     await tester.tap(find.text('240 minutes').last);
     await tester.pumpAndSettle();
     expect(find.text('Ends at 18:00. The university closes at 17:00.'), findsOneWidget);
+    expect(find.text('Number of seats'), findsOneWidget);
+    await tester.tap(find.text('No venue yet'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Orange Square (open area)').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Number of seats'), findsNothing); // an open area has no seats
     expect(tester.takeException(), isNull);
   });
 }

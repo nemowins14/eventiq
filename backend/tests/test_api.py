@@ -24,6 +24,7 @@ import security
 security.HASH_ROUNDS = 1000  # faster tests
 
 import db
+import demo_history
 import main
 
 
@@ -127,7 +128,7 @@ def test_tc13_tc14_venue_conflict(api):
 
 
 def test_tc15_event_larger_than_venue(api):
-    answer = api.post("/events", json=event_data(capacity=101), headers=login(api, "organizer"))
+    answer = api.post("/events", json=event_data(capacity=201), headers=login(api, "organizer"))
     assert answer.status_code == 400
 
 
@@ -396,7 +397,7 @@ def test_insights_and_free_slots(api):
     assert api.get("/insights/attendance-forecast", headers=organizer).json()["available"] is False
     search = {"capacity": 30, "duration_minutes": 90, "preferred_hour": 16, "timezone_offset_minutes": 180}
     slots = api.post("/scheduling/recommendations", json=search, headers=organizer).json()["recommendations"]
-    assert len(slots) == 10  # two venues, five working days
+    assert len(slots) == 15  # three halls, five working days; open areas have no seats
     for slot in slots:
         start = datetime.fromisoformat(slot["starts_at"].replace("Z", "+00:00"))
         local = start + timedelta(hours=3)
@@ -504,6 +505,95 @@ def test_tickets_say_when_feedback_was_given(api):
     assert given() is False
     api.post(f"/registrations/{ticket['id']}/feedback", json={"rating": 4}, headers=student)
     assert given() is True
+
+
+# ---------------------------------------------------------------- open areas
+
+
+def test_open_area_has_no_seat_limit(api):
+    organizer, venue = login(api, "organizer"), 4  # Orange Square
+    event_id = published_event(api, venue_id=venue, capacity=30)  # the number is ignored
+    event = api.get(f"/events/{event_id}", headers=organizer).json()
+    assert event["open_area"] and event["capacity"] == 0 and event["places_left"] > 0
+    codes = [register(api, event_id, sign_up(api, f"b{n}")).json() for n in range(4)]
+    assert {code["status"] for code in codes} == {"confirmed"}
+    assert scan(api, event_id, codes[0]["ticket_code"], organizer).status_code == 200
+    assert scan(api, event_id, codes[0]["ticket_code"], organizer).status_code == 409
+    for data in (event_data(hour=12, capacity=0), event_data(hour=12, capacity=0, venue_id=None)):
+        assert api.post("/events", json=data, headers=organizer).status_code == 400
+
+
+def test_bazaar_does_not_clash_with_a_lecture(api):
+    student = login(api, "student")
+    bazaar, lecture = published_event(api, venue_id=4), published_event(api, venue_id=1)
+    assert register(api, bazaar, student).status_code == 201
+    assert register(api, lecture, student).status_code == 201
+
+
+@pytest.mark.parametrize("venue, capacity, status", [(4, 0, 201), (1, 20, 400)])
+def test_registration_during_the_event(api, venue, capacity, status):
+    """People who walk by an open area can still register. A lecture is closed."""
+    start = main.now() - timedelta(hours=1)
+    event_id = finished_event(0, venue_id=venue, capacity=capacity, status="published",
+                              starts_at=start, ends_at=start + timedelta(hours=3))
+    student = login(api, "student")
+    assert api.get(f"/events/{event_id}", headers=student).json()["registration_open"] is (status == 201)
+    assert register(api, event_id, student).status_code == status
+
+
+def test_moving_to_an_open_area_gives_everyone_a_ticket(api):
+    event_id = published_event(api, capacity=1)
+    people = [sign_up(api, f"m{n}") for n in range(3)]
+    assert [register(api, event_id, p).json()["status"] for p in people] == ["confirmed"] + ["waitlist"] * 2
+    organizer = login(api, "organizer")
+    api.patch(f"/events/{event_id}", json=event_data(venue_id=4), headers=organizer)
+    assert api.get(f"/events/{event_id}/insights", headers=organizer).json()["confirmed"] == 3
+    back = api.patch(f"/events/{event_id}", json=event_data(capacity=2), headers=organizer)
+    assert back.status_code == 409  # three people do not fit on two seats
+
+
+def test_open_areas_do_not_change_seats_filled(api):
+    finished_event(5, 5, capacity=10)
+    finished_event(9, 9, capacity=0, venue_id=4)
+    data = api.get("/insights/report", headers=login(api, "organizer")).json()
+    assert data["numbers"]["seats_filled"] == 50 and data["numbers"]["registered"] == 14
+
+
+# ---------------------------------------------------------------- example events
+
+
+def test_example_events(api):
+    admin, path = login(api, "admin"), "/admin/example-events"
+    real = finished_event(3, 2)
+    accounts = len(api.get("/admin/users", headers=admin).json())
+    clubs = api.get("/organizations", headers=admin).json()
+    assert api.post(path, headers=login(api, "organizer")).status_code == 403
+    count = api.post(path, headers=admin).json()["events"]
+    assert api.post(path, headers=admin).status_code == 409
+    assert api.get(path, headers=admin).json()["events"] == count == len(demo_history.HISTORY)
+    assert len(api.get("/admin/users", headers=admin).json()) == accounts  # visitors are not listed
+
+    with db.Session(db.engine) as session:
+        booked = {}
+        for event in session.query(db.Event).filter(db.Event.event_id.in_(demo_history.example_events(session))):
+            start, end = event.starts_at + main.JORDAN, event.ends_at + main.JORDAN
+            assert start.weekday() not in (4, 5) and start.hour >= 8 and (end.hour, end.minute) <= (17, 0)
+            assert event.ends_at < main.now()
+            assert event.venue.name not in booked.setdefault(start.date(), [])
+            booked[start.date()].append(event.venue.name)
+            rows = session.query(db.Registration).filter_by(event_id=event.event_id).all()
+            seats = [row for row in rows if row.ticket_code]
+            assert not event.capacity or len(seats) <= event.capacity
+            for row in rows:
+                assert row.created_at < main.registration_end(event)
+                assert not row.checked_in_at or (row.ticket_code and row.created_at < row.checked_in_at < event.ends_at)
+
+    data = api.get("/insights/report?months=0", headers=admin).json()
+    assert data["finished_events"] == count + 1
+    assert api.post(f"{path}/remove", headers=admin).json()["events"] == 0
+    assert api.get("/insights/report?months=0", headers=admin).json()["finished_events"] == 1
+    assert api.get(f"/events/{real}/insights", headers=admin).json()["confirmed"] == 3
+    assert api.get("/organizations", headers=admin).json() == clubs
 
 
 # ---------------------------------------------------------------- insights and Power BI

@@ -32,6 +32,8 @@ wait a minute and try again.
 | events | one event | title, category, organization, venue, status, times, capacity, registered, attended, cancelled, no_seat, is_finished |
 | registrations | one person at one event | person, status, registered_at, checked_in_at, attended, rating |
 
+A `capacity` of 0 means an open area without seats, for example for a bazaar.
+
 `person` is a code, not a name: the same person always has the same code, so you can count
 returning visitors. Names, e-mail addresses and comments are never sent to Power BI.
 Organizers get only the events of their own clubs. Administrators get all of them.

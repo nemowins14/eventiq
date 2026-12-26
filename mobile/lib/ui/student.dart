@@ -93,8 +93,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 }
 
+/// Open areas, for example for a bazaar, have no seats and no limit.
+bool isOpenArea(Json event) => event['capacity'] == 0;
+
 /// How many seats are left, in words.
-String seatsText(Json event) => event['places_left'] == 0
+String seatsText(Json event) => isOpenArea(event)
+    ? 'Open area, no seat limit  •  ${event['registered']} registered'
+    : event['places_left'] == 0
     ? 'Full, waiting list open'
     : '${event['places_left']} of ${event['capacity']} seats left';
 
@@ -128,8 +133,7 @@ class FeaturedEvent extends StatelessWidget {
             style: soft.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 16),
-          ProgressLine(seatsTaken(event)),
-          const SizedBox(height: 8),
+          if (!isOpenArea(event)) ...[ProgressLine(seatsTaken(event)), const SizedBox(height: 8)],
           Text(seatsText(event), style: soft),
         ],
       ),
@@ -170,8 +174,10 @@ class EventCard extends StatelessWidget {
                   ),
                   Text('${event['category']}  •  ${event['organization_name']}', style: quietText),
                   const SizedBox(height: 12),
-                  ProgressLine(seatsTaken(event)),
-                  const SizedBox(height: 4),
+                  if (!isOpenArea(event)) ...[
+                    ProgressLine(seatsTaken(event)),
+                    const SizedBox(height: 4),
+                  ],
                   Text(
                     seatsText(event),
                     style: full ? quietText.copyWith(color: danger) : quietText,
@@ -199,6 +205,7 @@ class CategoryIcon extends StatelessWidget {
     final icon = switch (name) {
       _ when name.contains('workshop') => Icons.handyman_outlined,
       _ when name.contains('seminar') || name.contains('talk') => Icons.mic_none_outlined,
+      _ when name.contains('bazaar') => Icons.storefront_outlined,
       _ when name.contains('career') => Icons.work_outline,
       _ when name.contains('club') || name.contains('social') => Icons.groups_outlined,
       _ when name.contains('compet') => Icons.emoji_events_outlined,
@@ -316,19 +323,26 @@ class EventDetailsPage extends StatelessWidget {
               dateText(event['starts_at']).split(',').first,
             ),
             InfoLine(Icons.place_outlined, 'Where', event['venue_name']),
-            Column(
-              children: [
-                InfoLine(
-                  Icons.event_seat_outlined,
-                  'Seats left',
-                  '${event['places_left']} of ${event['capacity']}',
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: ProgressLine(seatsTaken(event)),
-                ),
-              ],
-            ),
+            if (isOpenArea(event))
+              const InfoLine(
+                Icons.qr_code_outlined,
+                'Register at any time until it ends, then show your QR ticket.',
+                'Open area, no seat limit',
+              )
+            else
+              Column(
+                children: [
+                  InfoLine(
+                    Icons.event_seat_outlined,
+                    'Seats left',
+                    '${event['places_left']} of ${event['capacity']}',
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: ProgressLine(seatsTaken(event)),
+                  ),
+                ],
+              ),
           ]),
           ...registrationPart(context, event, reload),
           const Heading('About this event'),
@@ -360,7 +374,7 @@ class TicketsPage extends StatelessWidget {
     final sure = await confirm(
       context,
       'Cancel registration?',
-      'Your seat may be given to someone on the waiting list.',
+      'Your ticket will stop working, and someone else may get your seat.',
       'Cancel registration',
     );
     if (!sure) return;
@@ -562,7 +576,7 @@ void showTicket(BuildContext context, Json ticket) {
             ),
             const SizedBox(height: 16),
             const Text(
-              'Show this code at the entrance.',
+              'Show this code to the event team.',
               textAlign: TextAlign.center,
               style: rowTitle,
             ),

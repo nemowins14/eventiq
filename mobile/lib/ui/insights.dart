@@ -7,6 +7,7 @@ import '../core/api.dart';
 import '../core/charts.dart';
 import '../core/styles.dart';
 import 'organizer.dart';
+import 'student.dart';
 
 class InsightsPage extends StatefulWidget {
   const InsightsPage({super.key});
@@ -239,15 +240,18 @@ class _InsightsPageState extends State<InsightsPage> {
             for (final event in events)
               BarRow(
                 name: event['title'],
-                text: '${event['registered']} of ${event['capacity']}',
+                text: isOpenArea(event)
+                    ? '${event['registered']} registered'
+                    : '${event['registered']} of ${event['capacity']}',
                 detail: [
                   dateText(event['starts_at']),
+                  if (isOpenArea(event)) 'open area, no seat limit',
                   if (event['waiting'] > 0) '${event['waiting']} waiting',
-                  if (event['expected'] != null)
+                  if (event['expected'] != null && event['registered'] > 0)
                     'expect about ${event['expected']} people (based on ${event['based_on']})',
                 ].join('  •  '),
-                value: event['registered'] / event['capacity'],
-                whole: 1,
+                value: isOpenArea(event) ? 0 : event['registered'] / event['capacity'],
+                whole: isOpenArea(event) ? 0 : 1,
                 onTap: () async {
                   await openPage(context, ManageEventPage(event['id']));
                   await reload();
@@ -281,8 +285,8 @@ class _InsightsPageState extends State<InsightsPage> {
     return [
       const Heading('Charts'),
       ChartCard(
-        title: 'From seat to feedback',
-        note: 'Where people are lost between offering a seat and hearing their opinion.',
+        title: 'From registration to feedback',
+        note: 'Where people are lost between registering and giving their opinion.',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

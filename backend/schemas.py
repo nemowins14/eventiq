@@ -34,7 +34,7 @@ class EventIn(BaseModel):
     title: Text(4)
     description: Text(0, 2000) = ""
     category: Text(2, 40) = "General"
-    capacity: int = Field(ge=1, le=10_000)
+    capacity: int = Field(ge=0, le=10_000)  # 0 only in an open area
     venue_id: int | None = None
     starts_at: AwareDatetime  # the time zone is required
     ends_at: AwareDatetime
@@ -71,7 +71,7 @@ class ExpenseIn(BaseModel):
 class VenueIn(BaseModel):
     name: Text(2)
     building: Text(0) = ""
-    capacity: int = Field(ge=1, le=10_000)
+    capacity: int = Field(ge=0, le=10_000)  # 0 means an open area
 
 
 class OrganizationIn(BaseModel):

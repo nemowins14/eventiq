@@ -40,12 +40,7 @@ final full = {
       },
   ],
   'journey': [
-    for (final (name, value) in [
-      ('Seats offered', 1700),
-      ('Registered', 1234),
-      ('Attended', 987),
-      ('Gave feedback', 0),
-    ])
+    for (final (name, value) in [('Registered', 1234), ('Attended', 987), ('Gave feedback', 0)])
       {'label': name, 'value': value},
   ],
   'trend': [
@@ -74,7 +69,10 @@ final full = {
   'ratings': [
     for (var stars = 5; stars > 0; stars--) {'stars': stars, 'value': stars * 10},
   ],
-  'coming': [event],
+  'coming': [
+    event,
+    {...event, 'title': 'Winter Bazaar', 'capacity': 0},
+  ],
 };
 
 final empty = {
@@ -92,7 +90,7 @@ final little = {
   'before': null,
   'findings': [],
   'journey': [
-    for (final name in ['Seats offered', 'Registered']) {'label': name, 'value': 0},
+    for (final name in ['Registered', 'Attended']) {'label': name, 'value': 0},
   ],
   'trend': [
     {'year': 2026, 'month': 1, 'events': 1, 'registered': 0, 'attended': 0},

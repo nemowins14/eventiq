@@ -86,8 +86,8 @@ Tap a demo account on the login screen, then **Log in**.
 
 These accounts exist only on your own computer, not in the online version.
 
-To fill the Insights page with invented past events, stop the server and run
-`python demo_history.py` once in the backend folder (with the environment active).
+To fill the Insights page with invented past events, log in as administrator and choose
+**Admin > Example past events > Add example events**. The same button removes them again.
 
 ## Who can do what
 

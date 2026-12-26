@@ -60,6 +60,9 @@ class OrganizerPage extends StatelessWidget {
   }
 }
 
+/// The seats of a venue, in words.
+String venueSize(Json venue) => venue['capacity'] == 0 ? 'open area' : '${venue['capacity']} seats';
+
 // ---------------------------------------------------------------- Create or edit an event
 
 class EventFormPage extends StatefulWidget {
@@ -78,6 +81,7 @@ class _EventFormPageState extends State<EventFormPage> {
   late final capacity = TextEditingController(text: '${widget.event?['capacity'] ?? 30}');
   int? organizationId;
   int? venueId;
+  Set<int> openAreas = {}; // venues without seats
   late DateTime start;
   int minutes = 90;
 
@@ -112,6 +116,10 @@ class _EventFormPageState extends State<EventFormPage> {
       EventApi.instance.getList('/venues'),
     ]);
     choices[0].removeWhere((club) => club['access'] == 'scanner'); // only checks tickets
+    openAreas = {
+      for (final venue in choices[1])
+        if (venue['capacity'] == 0) venue['id'],
+    };
     if (choices[0].isNotEmpty) organizationId ??= choices[0].first['id'];
     return choices;
   }
@@ -147,7 +155,7 @@ class _EventFormPageState extends State<EventFormPage> {
       'title': title.text,
       'description': description.text,
       'category': category.text,
-      'capacity': int.parse(capacity.text),
+      'capacity': openAreas.contains(venueId) ? 0 : int.parse(capacity.text),
       'venue_id': venueId,
       // Times are chosen in local time and sent in UTC.
       'starts_at': start.toUtc().toIso8601String(),
@@ -180,22 +188,31 @@ class _EventFormPageState extends State<EventFormPage> {
               field(title, 'Title', (text) => text.length < 4 ? 'Use at least 4 characters' : null),
               field(description, 'Description', (_) => null, lines: 3),
               field(category, 'Category', (text) => text.length < 2 ? 'Enter a category' : null),
-              field(
-                capacity,
-                'Number of seats',
-                (text) => (int.tryParse(text) ?? 0) < 1 ? 'Enter a number above 0' : null,
-              ),
               if (isNew)
                 choice('Organization', organizationId, {
                   for (final row in organizations) row['id'] as int: row['name'],
                 }, (value) => organizationId = value),
               choice('Venue', venueId, {
                 null: 'No venue yet',
-                for (final row in venues)
-                  row['id'] as int: '${row['name']} (${row['capacity']} seats)',
-              }, (value) => venueId = value),
+                for (final row in venues) row['id'] as int: '${row['name']} (${venueSize(row)})',
+              }, (value) => setState(() => venueId = value)),
+              if (openAreas.contains(venueId))
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: SmallNote(
+                    'This is an open area, so there is no seat limit. Everyone who registers gets '
+                    'a QR ticket, also while the event is running.',
+                  ),
+                )
+              else
+                field(
+                  capacity,
+                  'Number of seats',
+                  (text) => (int.tryParse(text) ?? 0) < 1 ? 'Enter a number above 0' : null,
+                ),
               choice('Duration', minutes, {
-                for (final value in {30, 60, 90, 120, 180, 240, minutes}) value: '$value minutes',
+                for (final value in {30, 60, 90, 120, 180, 240, 300, 360, minutes})
+                  value: '$value minutes',
               }, (value) => setState(() => minutes = value!)),
             ];
             return [

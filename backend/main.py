@@ -18,6 +18,7 @@ from fastapi.security import (
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, joinedload
 
+import demo_history
 import insights
 import schemas
 from db import (
@@ -144,6 +145,16 @@ def confirmed_seats(db, event_id):
     return count(db, event_id, Registration.status == "confirmed")
 
 
+def is_open_area(event):
+    """Bazaars and career fairs in open areas have no seats, so there is no limit."""
+    return event.capacity == 0
+
+
+def registration_end(event):
+    """In an open area people can also register while the event is running."""
+    return event.ends_at if is_open_area(event) else event.starts_at
+
+
 def notify(db, user_id, title, message):
     db.add(Notification(user_id=user_id, title=title, message=message))
 
@@ -172,14 +183,16 @@ def event_json(db, event, registered=None, access=None):
     return {
         "id": event.event_id, "title": event.title, "description": event.description,
         "category": event.category, "status": event.status, "capacity": event.capacity,
-        "registered": registered, "places_left": max(event.capacity - registered, 0),
+        "registered": registered, "open_area": is_open_area(event),
+        # Version 1.3 of the app does not know open areas. A large number keeps it working.
+        "places_left": 9999 if is_open_area(event) else max(event.capacity - registered, 0),
         "starts_at": time_text(event.starts_at), "ends_at": time_text(event.ends_at),
         "venue_id": event.venue_id,
         "venue_name": event.venue.name if event.venue else "Venue to be announced",
         "organization_id": event.organization_id,
         "organization_name": event.organization.name,
         "access": access,
-        "registration_open": event.status == "published" and event.starts_at > now(),
+        "registration_open": event.status == "published" and registration_end(event) > now(),
     }
 
 
@@ -292,10 +305,14 @@ def check_event_rules(db, data, event_id=None):
         venue = db.get(Venue, data.venue_id, with_for_update=True)
         if venue is None:
             raise HTTPException(404, "Venue not found")
-        if data.capacity > venue.capacity:
+        if venue.capacity == 0:
+            data.capacity = 0  # an open area has no seats
+        elif data.capacity > venue.capacity:
             raise HTTPException(400, f"{venue.name} has only {venue.capacity} seats")
         if venue_conflict(db, venue.venue_id, start, end, event_id):
             raise HTTPException(409, "The venue is already booked at this time")
+    if data.capacity == 0 and (data.venue_id is None or venue.capacity > 0):
+        raise HTTPException(400, "Enter the number of seats")
     return start, end
 
 
@@ -360,7 +377,7 @@ def edit_event(event_id: int, data: schemas.EventIn, user: User = Depends(staff_
     if event.status not in ("pending", "published"):
         raise HTTPException(409, f"A {event.status} event cannot be edited")
     start, end = check_event_rules(db, data, event_id)
-    if data.capacity < confirmed_seats(db, event_id):
+    if 0 < data.capacity < confirmed_seats(db, event_id):
         raise HTTPException(409, "More people are already registered than this capacity")
 
     moved = (event.starts_at, event.ends_at, event.venue_id) != (start, end, data.venue_id)
@@ -428,7 +445,7 @@ def register(event_id: int, user: User = Depends(current_user), db: Session = De
     db.scalar(select(User.user_id).where(
         User.user_id == user.user_id).with_for_update(key_share=True))
     event = db.scalar(select(Event).where(Event.event_id == event_id).with_for_update())
-    if event is None or event.status != "published" or event.starts_at <= now():
+    if event is None or event.status != "published" or registration_end(event) <= now():
         raise HTTPException(400, "Registration is not open for this event")
 
     registration = db.scalar(select(Registration).where(
@@ -444,7 +461,7 @@ def register(event_id: int, user: User = Depends(current_user), db: Session = De
         registration.event = event
 
     registration.created_at = now()
-    if confirmed_seats(db, event_id) < event.capacity:
+    if is_open_area(event) or confirmed_seats(db, event_id) < event.capacity:
         registration.status = "confirmed"
         registration.ticket_code = new_ticket_code()
         notify(db, user.user_id, "Registration confirmed", f"Your ticket for {event.title} is ready.")
@@ -458,12 +475,18 @@ def register(event_id: int, user: User = Depends(current_user), db: Session = De
 
 
 def event_at_the_same_time(db, user, event):
-    """Another event of this student that overlaps. Waiting lists count too."""
+    """Another event of this student that overlaps. Waiting lists count too.
+
+    Open areas are left out: people can visit a bazaar before or after a lecture.
+    """
+    if is_open_area(event):
+        return None
     return db.scalar(select(Event).join(Registration).where(
         Registration.user_id == user.user_id,
         Registration.status != "cancelled",
         Event.event_id != event.event_id,
         Event.status == "published",
+        Event.capacity > 0,
         Event.starts_at < event.ends_at,
         Event.ends_at > event.starts_at).limit(1))
 
@@ -524,10 +547,10 @@ def own_registration(db, user, registration_id):
 def fill_free_seats(db, event):
     """Move people from the waiting list to free seats. First come, first served."""
     db.flush()
-    if event.status != "published" or event.starts_at <= now():
+    if event.status != "published" or registration_end(event) <= now():
         return
-    free = event.capacity - confirmed_seats(db, event.event_id)
-    if free <= 0:
+    free = None if is_open_area(event) else event.capacity - confirmed_seats(db, event.event_id)
+    if free is not None and free <= 0:
         return
     waiting = db.scalars(select(Registration).where(
         Registration.event_id == event.event_id, Registration.status == "waitlist"
@@ -894,7 +917,8 @@ def all_users(admin: User = Depends(admin_user), db: Session = Depends(get_db)):
         clubs.setdefault(user_id, []).append({"id": club_id, "name": club, "access": access})
     return [{"id": user.user_id, "name": user.name, "email": user.email, "role": user.role,
              "blocked": user.blocked, "clubs": clubs.get(user.user_id, [])}
-            for user in db.scalars(select(User).order_by(User.email))]
+            for user in db.scalars(select(User).where(
+                User.email.not_like("%" + demo_history.DOMAIN)).order_by(User.email))]
 
 
 @app.patch("/admin/users/{user_id}")
@@ -938,6 +962,30 @@ def add_venue(data: schemas.VenueIn, admin: User = Depends(admin_user), db: Sess
     db.add(venue)
     db.commit()
     return venue_json(venue)
+
+
+@app.get("/admin/example-events")
+def example_events(admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    return {"events": len(demo_history.example_events(db))}
+
+
+@app.post("/admin/example-events", status_code=201)
+def add_example_events(admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Invented past events for a demonstration. See demo_history.py."""
+    # The lock makes a second click wait, so the events are not added twice.
+    db.scalar(select(User.user_id).where(User.user_id == admin.user_id).with_for_update())
+    if demo_history.example_events(db):
+        raise HTTPException(409, "The example events are already there")
+    demo_history.add_history(db)
+    db.commit()
+    return {"events": len(demo_history.HISTORY)}
+
+
+@app.post("/admin/example-events/remove")
+def remove_example_events(admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    demo_history.remove_history(db)
+    db.commit()
+    return {"events": 0}
 
 
 @app.post("/admin/organizations", status_code=201)

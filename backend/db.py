@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import Request
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Integer, String,
-    UniqueConstraint, create_engine, event as sa_event, inspect, text,
+    UniqueConstraint, create_engine, event as sa_event, inspect, select, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Session, relationship
 
@@ -99,7 +99,7 @@ class Venue(Base):
     venue_id = Column(Integer, primary_key=True)
     name = Column(String, unique=True, nullable=False)
     building = Column(String, default="")
-    capacity = Column(Integer, nullable=False)
+    capacity = Column(Integer, nullable=False)  # 0 means an open area without seats
 
 
 class Event(Base):
@@ -112,7 +112,7 @@ class Event(Base):
     category = Column(String, default="General")
     starts_at = Column(DateTime, nullable=False)
     ends_at = Column(DateTime, nullable=False)
-    capacity = Column(Integer, nullable=False)
+    capacity = Column(Integer, nullable=False)  # 0 means no seat limit (open area)
     status = Column(String, default="pending", nullable=False)  # pending, published, completed, rejected, cancelled
 
     organization = relationship(Organization)
@@ -177,6 +177,27 @@ class Notification(Base):
 # ---------------------------------------------------------------- demo data
 
 
+# Name, building and seats. Open areas have no seats, so the number is 0.
+PSUT_VENUES = [
+    ("Friendship Auditorium", "", 200),
+    ("Luay Shamoot", "", 70),
+    ("PC Lab", "", 50),
+    ("Orange Square", "Open area", 0),
+    ("IT Parking", "Open area", 0),
+    ("RSS Square", "Open area", 0),
+]
+
+
+def add_missing_venues(db):
+    """Older databases do not have the real venues of the university yet."""
+    names = {name.lower() for name in db.scalars(select(Venue.name))}
+    for name, building, capacity in PSUT_VENUES:
+        if name.lower() not in names:
+            db.add(Venue(name=name, building=building, capacity=capacity))
+            db.flush()  # keeps the order of the list
+    db.commit()
+
+
 def update_admin_password(db, password):
     """If EVENTIQ_ADMIN_PASSWORD was changed, use the new password from now on."""
     admin = db.query(User).filter_by(email="admin@eventiq.test").first()
@@ -208,6 +229,7 @@ def setup_database():
     Base.metadata.create_all(engine)
     upgrade_database()
     with Session(engine) as db:
+        add_missing_venues(db)
         if db.query(User).first():
             update_admin_password(db, admin_password)
             return
@@ -222,9 +244,9 @@ def setup_database():
                      password_hash=hash_password(admin_password or "Admin123!"), role="admin")
         club = Organization(name="Technology Club", description="Workshops and technical talks")
         career = Organization(name="Career Club", description="Career and training events")
-        hall = Venue(name="Hall A", building="Main Building", capacity=100)
-        lab = Venue(name="Lab 1", building="IT Building", capacity=30)
-        db.add_all([admin, club, career, hall, lab])
+        hall = db.query(Venue).filter_by(name="Friendship Auditorium").one()
+        lab = db.query(Venue).filter_by(name="PC Lab").one()
+        db.add_all([admin, club, career])
         if not admin_password:
             db.add_all([student, organizer, member])
         db.flush()  # gives every row its ID

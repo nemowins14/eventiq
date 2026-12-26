@@ -117,13 +117,14 @@ def report(db, clubs, months, offset_minutes):
 def numbers(events):
     people = Counter(row.user_id for event in events for row in event["confirmed"] if row.checked_in_at)
     registered = total(events, "registered")
+    seated = [event for event in events if event["event"].capacity]  # open areas have no seats
     return {
         "events": len(events),
         "registered": registered,
         "attended": total(events, "attended"),
         "attendance": attendance(events),
         "no_shows": registered - total(events, "attended"),
-        "seats_filled": percent(registered, sum(event["event"].capacity for event in events)),
+        "seats_filled": percent(total(seated, "registered"), sum(event["event"].capacity for event in seated)),
         "rating": average_rating(events),
         "people": len(people),
         "returning": percent(sum(visits > 1 for visits in people.values()), len(people)),
@@ -131,9 +132,8 @@ def numbers(events):
 
 
 def journey(events):
-    """How many places turn into registrations, visits and ratings."""
+    """How many registrations turn into visits and ratings."""
     return [
-        {"label": "Seats offered", "value": sum(event["event"].capacity for event in events)},
         {"label": "Registered", "value": total(events, "registered")},
         {"label": "Attended", "value": total(events, "attended")},
         {"label": "Gave feedback", "value": sum(len(event["ratings"]) for event in events)},
