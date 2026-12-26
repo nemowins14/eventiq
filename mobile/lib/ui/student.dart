@@ -209,6 +209,10 @@ class CategoryIcon extends StatelessWidget {
       _ when name.contains('career') => Icons.work_outline,
       _ when name.contains('club') || name.contains('social') => Icons.groups_outlined,
       _ when name.contains('compet') => Icons.emoji_events_outlined,
+      _ when name.contains('exhibition') => Icons.palette_outlined,
+      _ when name.contains('cultur') => Icons.theater_comedy_outlined,
+      _ when name.contains('sport') => Icons.sports_soccer_outlined,
+      _ when name.contains('volunteer') => Icons.volunteer_activism_outlined,
       _ => Icons.event_outlined,
     };
     return ExcludeSemantics(

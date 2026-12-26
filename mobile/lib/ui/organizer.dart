@@ -77,11 +77,9 @@ class _EventFormPageState extends State<EventFormPage> {
   final form = GlobalKey<FormState>();
   late final title = TextEditingController(text: widget.event?['title']);
   late final description = TextEditingController(text: widget.event?['description']);
-  late final category = TextEditingController(text: widget.event?['category'] ?? 'Workshop');
-  late final capacity = TextEditingController(text: '${widget.event?['capacity'] ?? 30}');
+  String? category;
   int? organizationId;
   int? venueId;
-  Set<int> openAreas = {}; // venues without seats
   late DateTime start;
   int minutes = 90;
 
@@ -92,9 +90,13 @@ class _EventFormPageState extends State<EventFormPage> {
     super.initState();
     final event = widget.event;
     if (event == null) {
-      final nextWeek = DateTime.now().add(const Duration(days: 7));
-      start = DateTime(nextWeek.year, nextWeek.month, nextWeek.day, 12);
+      final now = DateTime.now();
+      start = DateTime(now.year, now.month, now.day + 7, 12);
+      while (isClosed(start)) {
+        start = DateTime(start.year, start.month, start.day + 1, 12);
+      }
     } else {
+      category = event['category'];
       start = DateTime.parse(event['starts_at']).toLocal();
       minutes = DateTime.parse(event['ends_at']).toLocal().difference(start).inMinutes;
       venueId = event['venue_id'];
@@ -105,23 +107,22 @@ class _EventFormPageState extends State<EventFormPage> {
   void dispose() {
     title.dispose();
     description.dispose();
-    category.dispose();
-    capacity.dispose();
     super.dispose();
   }
 
-  Future<List<List<Json>>> loadChoices() async {
-    final choices = await Future.wait([
+  /// The university is closed on Friday and Saturday.
+  bool isClosed(DateTime day) => day.weekday == DateTime.friday || day.weekday == DateTime.saturday;
+
+  DateTime get end => start.add(Duration(minutes: minutes));
+
+  Future<(List<Json>, List<String>)> loadChoices() async {
+    final (clubs, names) = await (
       EventApi.instance.getList('/organizations'),
-      EventApi.instance.getList('/venues'),
-    ]);
-    choices[0].removeWhere((club) => club['access'] == 'scanner'); // only checks tickets
-    openAreas = {
-      for (final venue in choices[1])
-        if (venue['capacity'] == 0) venue['id'],
-    };
-    if (choices[0].isNotEmpty) organizationId ??= choices[0].first['id'];
-    return choices;
+      EventApi.instance.get('/categories'),
+    ).wait;
+    clubs.removeWhere((club) => club['access'] == 'scanner'); // only checks tickets
+    if (clubs.isNotEmpty) organizationId ??= clubs.first['id'];
+    return (clubs, List<String>.from(names));
   }
 
   Future<void> chooseTime() async {
@@ -130,6 +131,7 @@ class _EventFormPageState extends State<EventFormPage> {
       initialDate: start,
       firstDate: DateTime.now().isBefore(start) ? DateTime.now() : start,
       lastDate: DateTime.now().add(const Duration(days: 365)),
+      selectableDayPredicate: (day) => !isClosed(day) || DateUtils.isSameDay(day, start),
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(start));
@@ -137,29 +139,33 @@ class _EventFormPageState extends State<EventFormPage> {
     setState(() => start = DateTime(date.year, date.month, date.day, time.hour, time.minute));
   }
 
-  /// Shows when the event ends. The server refuses an event that ends after 17:00.
+  /// Shows when the event ends, or why the time is not allowed. The server checks it too.
   Widget endText() {
-    final end = start.add(Duration(minutes: minutes));
     final late = end.isAfter(DateTime(start.year, start.month, start.day, 17));
-    final time = TimeOfDay.fromDateTime(end);
-    final clock = '${time.hour}:${time.minute.toString().padLeft(2, '0')}';
+    final clock = timeText(end.toIso8601String(), null);
     return Text(
-      late ? 'Ends at $clock. The university closes at 17:00.' : 'Start time. Ends at $clock.',
-      style: late ? const TextStyle(color: danger, fontWeight: FontWeight.w600) : null,
+      isClosed(start)
+          ? 'The university is closed on Friday and Saturday.'
+          : late
+          ? 'Ends at $clock. The university closes at 17:00.'
+          : 'Start time. Ends at $clock.',
+      style: late || isClosed(start)
+          ? const TextStyle(color: danger, fontWeight: FontWeight.w600)
+          : null,
     );
   }
 
   Future<void> submit() async {
     if (!form.currentState!.validate()) return;
+    if (venueId == null) return showMessage('Choose a venue that is free', error: true);
     final data = {
       'title': title.text,
       'description': description.text,
-      'category': category.text,
-      'capacity': openAreas.contains(venueId) ? 0 : int.parse(capacity.text),
-      'venue_id': venueId,
+      'category': category,
+      'venue_id': venueId, // the number of seats comes from the venue
       // Times are chosen in local time and sent in UTC.
       'starts_at': start.toUtc().toIso8601String(),
-      'ends_at': start.add(Duration(minutes: minutes)).toUtc().toIso8601String(),
+      'ends_at': end.toUtc().toIso8601String(),
       if (isNew) 'organization_id': organizationId,
     };
     final success = await attempt(
@@ -177,51 +183,31 @@ class _EventFormPageState extends State<EventFormPage> {
       appBar: header(isNew ? 'New event' : 'Edit event'),
       body: Form(
         key: form,
-        child: DataView<List<List<Json>>>(
+        child: DataView<(List<Json>, List<String>)>(
           load: loadChoices,
           builder: (choices, _) {
-            final [organizations, venues] = choices;
+            final (organizations, categories) = choices;
             if (isNew && organizations.isEmpty) {
               return const [EmptyNote('Ask an administrator to create an organization first.')];
             }
-            final inputs = [
-              field(title, 'Title', (text) => text.length < 4 ? 'Use at least 4 characters' : null),
-              field(description, 'Description', (_) => null, lines: 3),
-              field(category, 'Category', (text) => text.length < 2 ? 'Enter a category' : null),
-              if (isNew)
-                choice('Organization', organizationId, {
-                  for (final row in organizations) row['id'] as int: row['name'],
-                }, (value) => organizationId = value),
-              choice('Venue', venueId, {
-                null: 'No venue yet',
-                for (final row in venues) row['id'] as int: '${row['name']} (${venueSize(row)})',
-              }, (value) => setState(() => venueId = value)),
-              if (openAreas.contains(venueId))
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 16),
-                  child: SmallNote(
-                    'This is an open area, so there is no seat limit. Everyone who registers gets '
-                    'a QR ticket, also while the event is running.',
-                  ),
-                )
-              else
-                field(
-                  capacity,
-                  'Number of seats',
-                  (text) => (int.tryParse(text) ?? 0) < 1 ? 'Enter a number above 0' : null,
-                ),
-              choice('Duration', minutes, {
-                for (final value in {30, 60, 90, 120, 180, 240, 300, 360, minutes})
-                  value: '$value minutes',
-              }, (value) => setState(() => minutes = value!)),
-            ];
             return [
-              Panel(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-                  child: Column(children: inputs),
+              inputPanel([
+                field(
+                  title,
+                  'Title',
+                  (text) => text.length < 4 ? 'Use at least 4 characters' : null,
                 ),
-              ),
+                field(description, 'Description', (_) => null, lines: 3),
+                choice<String>('Category', category, {
+                  // An event from an older version can have another category.
+                  for (final name in {...categories, ?category}) name: name,
+                }, (value) => category = value),
+                if (isNew)
+                  choice<int>('Organization', organizationId, {
+                    for (final row in organizations) row['id'] as int: row['name'],
+                  }, (value) => organizationId = value),
+              ]),
+              const Heading('Date and time'),
               PressCard(
                 onTap: chooseTime,
                 child: Tile(
@@ -231,11 +217,34 @@ class _EventFormPageState extends State<EventFormPage> {
                   trailing: const Icon(Icons.edit_outlined),
                 ),
               ),
+              inputPanel([
+                choice<int>('Duration', minutes, {
+                  for (final value in {30, 60, 90, 120, 180, 240, 300, 360, minutes})
+                    value: '$value minutes',
+                }, (value) => setState(() => minutes = value!)),
+              ]),
+              const Heading('Venue'),
+              VenuePicker(
+                start: start,
+                end: end,
+                eventId: widget.event?['id'],
+                selected: venueId,
+                onChanged: (value) => setState(() => venueId = value),
+              ),
               const SizedBox(height: 8),
               ActionButton(isNew ? 'Submit event for approval' : 'Save changes', onPressed: submit),
             ];
           },
         ),
+      ),
+    );
+  }
+
+  Widget inputPanel(List<Widget> inputs) {
+    return Panel(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+        child: Column(children: inputs),
       ),
     );
   }
@@ -257,15 +266,15 @@ class _EventFormPageState extends State<EventFormPage> {
     );
   }
 
-  Widget choice(
+  Widget choice<T>(
     String label,
-    int? value,
-    Map<int?, String> options,
-    void Function(int? value) onChanged,
+    T? value,
+    Map<T, String> options,
+    void Function(T? value) onChanged,
   ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
-      child: DropdownButtonFormField<int?>(
+      child: DropdownButtonFormField<T>(
         initialValue: value,
         isExpanded: true,
         decoration: InputDecoration(labelText: label),
@@ -277,6 +286,145 @@ class _EventFormPageState extends State<EventFormPage> {
             ),
         ],
         onChanged: onChanged,
+        validator: (choice) => choice == null ? 'Choose from the list' : null,
+      ),
+    );
+  }
+}
+
+/// The list of venues. A venue that is occupied at the chosen time cannot be selected.
+class VenuePicker extends StatefulWidget {
+  final DateTime start;
+  final DateTime end;
+  final int? eventId; // the event that is being edited does not block its own venue
+  final int? selected;
+  final void Function(int? venueId) onChanged;
+  const VenuePicker({
+    required this.start,
+    required this.end,
+    required this.eventId,
+    required this.selected,
+    required this.onChanged,
+    super.key,
+  });
+
+  @override
+  State<VenuePicker> createState() => _VenuePickerState();
+}
+
+class _VenuePickerState extends State<VenuePicker> {
+  List<Json>? venues;
+  String? problem;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void didUpdateWidget(VenuePicker old) {
+    super.didUpdateWidget(old);
+    if (old.start != widget.start || old.end != widget.end) load();
+  }
+
+  Future<void> load() async {
+    final (start, end) = (widget.start, widget.end);
+    bool outdated() => !mounted || start != widget.start || end != widget.end;
+    setState(() {
+      venues = null;
+      problem = null;
+    });
+    try {
+      final result = await EventApi.instance.getList(
+        '/venues/availability?starts_at=${start.toUtc().toIso8601String()}'
+        '&ends_at=${end.toUtc().toIso8601String()}&event_id=${widget.eventId ?? 0}',
+      );
+      if (outdated()) return; // the time was changed again while this was loading
+      setState(() => venues = result);
+      final taken = result.any((venue) => venue['id'] == widget.selected && !venue['free']);
+      if (taken) widget.onChanged(null);
+    } on ApiException catch (error) {
+      if (!outdated()) setState(() => problem = error.message);
+    }
+  }
+
+  String times(List<dynamic> ranges) =>
+      ranges.map((range) => timeText(range['starts_at'], range['ends_at'])).join(', ');
+
+  @override
+  Widget build(BuildContext context) {
+    if (problem != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          EmptyNote(problem!, icon: Icons.cloud_off_outlined),
+          OutlinedButton(onPressed: load, child: const Text('Try again')),
+        ],
+      );
+    }
+    if (venues == null) {
+      return const Padding(
+        padding: EdgeInsets.all(32),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SmallNote(
+          'For ${dateText(widget.start.toIso8601String()).split(',').first}, '
+          '${timeText(widget.start.toIso8601String(), widget.end.toIso8601String())}.',
+        ),
+        Panel.rows([for (final venue in venues!) venueRow(venue)]),
+      ],
+    );
+  }
+
+  Widget venueRow(Json venue) {
+    final bool free = venue['free'];
+    final selected = free && venue['id'] == widget.selected;
+    final openArea = venue['capacity'] == 0;
+    return Semantics(
+      selected: selected,
+      enabled: free,
+      child: Tile(
+        onTap: free ? () => widget.onChanged(venue['id']) : null,
+        leading: IconTile(
+          free
+              ? (openArea ? Icons.park_outlined : Icons.meeting_room_outlined)
+              : Icons.event_busy_outlined,
+          color: free ? navy : danger,
+        ),
+        title: Text(venue['name']),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(openArea ? 'Open area, no seat limit' : venueSize(venue)),
+            if (free)
+              const Text(
+                'Free',
+                style: TextStyle(color: success, fontWeight: FontWeight.w600),
+              )
+            else ...[
+              Text(
+                'Occupied ${times(venue['occupied'])}',
+                style: const TextStyle(color: danger, fontWeight: FontWeight.w600),
+              ),
+              Text(
+                venue['free_times'].isEmpty
+                    ? 'No free time on this day'
+                    : 'Free on this day: ${times(venue['free_times'])}',
+              ),
+            ],
+          ],
+        ),
+        trailing: free
+            ? Icon(
+                selected ? Icons.radio_button_checked : Icons.radio_button_off,
+                color: selected ? navy : slate,
+              )
+            : null,
       ),
     );
   }

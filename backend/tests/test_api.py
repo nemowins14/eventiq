@@ -56,9 +56,17 @@ def sign_up(api, name):
 def event_data(days=3, hour=10, **changes):
     start = datetime.now(timezone.utc).replace(hour=hour, minute=0, second=0, microsecond=0)
     start += timedelta(days=days)
-    return {"title": "Test event", "category": "Workshop", "capacity": 20, "venue_id": 1,
+    while (start + main.JORDAN).weekday() in main.CLOSED_DAYS:
+        start += timedelta(days=1)
+    return {"title": "Test event", "category": "Workshop", "venue_id": 1,
             "organization_id": 1, "starts_at": start.isoformat(),
             "ends_at": (start + timedelta(hours=2)).isoformat(), **changes}
+
+
+def small_room(api, seats):
+    """The number of seats comes from the venue, so a full event needs a small room."""
+    room = {"name": f"Room with {seats} seats", "capacity": seats}
+    return api.post("/admin/venues", json=room, headers=login(api, "admin")).json()["id"]
 
 
 def published_event(api, **changes):
@@ -128,8 +136,9 @@ def test_tc13_tc14_venue_conflict(api):
 
 
 def test_tc15_event_larger_than_venue(api):
+    """The venue decides the number of seats, so an event cannot be larger than the venue."""
     answer = api.post("/events", json=event_data(capacity=201), headers=login(api, "organizer"))
-    assert answer.status_code == 400
+    assert answer.status_code == 201 and answer.json()["capacity"] == 200
 
 
 # ---------------------------------------------------------------- complete workflows
@@ -150,7 +159,7 @@ def test_approval_makes_event_visible(api):
 
 
 def test_waiting_list_gets_the_free_seat(api):
-    event_id = published_event(api, capacity=1)
+    event_id = published_event(api, venue_id=small_room(api, 1))
     first, second, third = sign_up(api, "a"), sign_up(api, "b"), sign_up(api, "c")
     registration = register(api, event_id, first).json()
     assert register(api, event_id, second).json()["status"] == "waitlist"
@@ -193,7 +202,7 @@ def test_edit_and_cancel_event(api):
     organizer, student = login(api, "organizer"), login(api, "student")
     event_id = published_event(api)
     register(api, event_id, student)
-    changed = api.patch(f"/events/{event_id}", json=event_data(days=4, title="New title"), headers=organizer)
+    changed = api.patch(f"/events/{event_id}", json=event_data(days=13, title="New title"), headers=organizer)
     assert changed.status_code == 200 and changed.json()["title"] == "New title"
     assert api.post(f"/events/{event_id}/cancel", headers=organizer).status_code == 200
     assert api.get("/registrations/me", headers=student).json()[0]["status"] == "cancelled"
@@ -216,7 +225,7 @@ def add_member(api, by, email, access, club=1, **account):
 def test_student_cannot_be_at_two_events_at_the_same_time(api):
     student = login(api, "student")
     first = published_event(api, hour=10, venue_id=1)
-    overlap = published_event(api, hour=11, venue_id=2, capacity=5)
+    overlap = published_event(api, hour=11, venue_id=2)
     after = published_event(api, hour=12, venue_id=1)
     assert register(api, first, student).status_code == 201
     refused = register(api, overlap, student)
@@ -363,7 +372,7 @@ def test_upgrade_from_version_1_0(api):
     (12, 121, 400),      # one minute too long
     (15, 60, 400),       # 18:00 to 19:00
     (8, 24 * 60, 400),   # ends the next day
-    (22, 60, 201),       # 1:00 at night in Jordan is a new day: only the closing time is checked
+    (5, 60, 201),        # 8:00 to 9:00
 ])
 def test_events_end_before_the_university_closes(api, hour, minutes, status):
     start = datetime.fromisoformat(event_data(hour=hour)["starts_at"])
@@ -391,20 +400,87 @@ def test_older_late_event_can_still_be_edited(api):
     assert api.patch(f"/events/{event_id}", json=later, headers=organizer).status_code == 400
 
 
-def test_insights_and_free_slots(api):
+@pytest.mark.parametrize("weekday, status", [(3, 201), (4, 400), (5, 400), (6, 201)])
+def test_closed_on_friday_and_saturday(api, weekday, status):
     organizer = login(api, "organizer")
-    assert api.get("/insights/overview", headers=organizer).json()["events_total"] == 3
-    assert api.get("/insights/attendance-forecast", headers=organizer).json()["available"] is False
-    search = {"capacity": 30, "duration_minutes": 90, "preferred_hour": 16, "timezone_offset_minutes": 180}
-    slots = api.post("/scheduling/recommendations", json=search, headers=organizer).json()["recommendations"]
-    assert len(slots) == 15  # three halls, five working days; open areas have no seats
-    for slot in slots:
-        start = datetime.fromisoformat(slot["starts_at"].replace("Z", "+00:00"))
-        local = start + timedelta(hours=3)
-        assert local.weekday() not in (4, 5) and local.hour == 14  # 16:00 would end after closing time
-        data = event_data(venue_id=slot["venue_id"], starts_at=start.isoformat(),
-                          ends_at=(start + timedelta(minutes=90)).isoformat())
-        assert api.post("/events", json=data, headers=organizer).status_code == 201
+    start = datetime.now(timezone.utc).replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=20)
+    start += timedelta(days=(weekday - start.weekday()) % 7)
+    times = {"starts_at": start.isoformat(), "ends_at": (start + timedelta(hours=1)).isoformat()}
+    answer = api.post("/events", json=event_data(**times), headers=organizer)
+    assert answer.status_code == status
+    assert status == 201 or "closed on Friday" in answer.json()["detail"]
+    # Moving an event to a closed day is refused too.
+    event_id = api.post("/events", json=event_data(), headers=organizer).json()["id"]
+    assert api.patch(f"/events/{event_id}", json=event_data(**times, venue_id=2),
+                     headers=organizer).status_code == (200 if status == 201 else 400)
+
+
+def test_category_comes_from_the_list(api):
+    organizer = login(api, "organizer")
+    names = api.get("/categories", headers=organizer).json()
+    assert "Bazaar" in names and "Miscellaneous" in names
+    assert api.post("/events", json=event_data(category="anything"), headers=organizer).status_code == 400
+    event_id = api.post("/events", json=event_data(category="Bazaar"), headers=organizer).json()["id"]
+    with db.Session(db.engine) as session:
+        session.get(db.Event, event_id).category = "Old category"
+        session.commit()
+    old = event_data(category="Old category")  # events from older versions can still be edited
+    assert api.patch(f"/events/{event_id}", json=old, headers=organizer).status_code == 200
+
+
+def test_event_needs_a_venue(api):
+    organizer = login(api, "organizer")
+    assert api.post("/events", json=event_data(venue_id=None), headers=organizer).status_code == 422
+    assert api.post("/events", json=event_data(venue_id=99), headers=organizer).status_code == 404
+
+
+def test_venue_availability(api):
+    organizer = login(api, "organizer")
+    data = event_data(days=20, hour=9)  # 12:00 to 14:00 in Jordan
+    event_id = api.post("/events", json=data, headers=organizer).json()["id"]
+
+    def venues(start, end, **more):
+        day = data["starts_at"][:11]
+        params = {"starts_at": f"{day}{start}:00Z", "ends_at": f"{day}{end}:00Z", **more}
+        answer = api.get("/venues/availability", params=params, headers=organizer).json()
+        return {venue["name"]: venue for venue in answer}
+
+    def hours(ranges):
+        return [(item["starts_at"][11:16], item["ends_at"][11:16]) for item in ranges]
+
+    hall = venues("10:00", "11:00")["Friendship Auditorium"]
+    assert not hall["free"] and hours(hall["occupied"]) == [("09:00", "11:00")]
+    assert hours(hall["free_times"]) == [("05:00", "09:00"), ("11:00", "14:00")]  # 8-12 and 14-17
+    assert venues("10:00", "11:00")["PC Lab"]["free"]
+    assert venues("11:00", "12:00")["Friendship Auditorium"]["free"]  # starts when the other ends
+    assert venues("10:00", "11:00", event_id=event_id)["Friendship Auditorium"]["free"]
+    api.post(f"/events/{event_id}/cancel", headers=organizer)
+    assert venues("10:00", "11:00")["Friendship Auditorium"]["free"]
+    assert api.get("/venues/availability", headers=login(api, "student")).status_code in (403, 422)
+
+
+def test_old_venues_are_removed(api):
+    """Hall A and Lab 1 disappear. Their events move to a hall that is free."""
+    with db.Session(db.engine) as session:
+        old = db.Venue(name="Hall A", building="Main Building", capacity=1)
+        session.add_all([old, db.Venue(name="Lab 1", capacity=30)])
+        session.commit()
+        old_id = old.venue_id
+    coming = published_event(api, venue_id=old_id)
+    people = [sign_up(api, name) for name in ("a", "b")]
+    assert [register(api, coming, p).json()["status"] for p in people] == ["confirmed", "waitlist"]
+    published_event(api, venue_id=1)  # the auditorium is taken at the same time
+    past = finished_event(4, 4, capacity=8, venue_id=old_id)
+    for _ in range(2):  # starting again changes nothing
+        with db.Session(db.engine) as session:
+            main.remove_old_venues(session)
+    organizer = login(api, "organizer")
+    names = [venue["name"] for venue in api.get("/venues", headers=organizer).json()]
+    assert len(names) == 6 and "Hall A" not in names and "Lab 1" not in names
+    event = api.get(f"/events/{coming}", headers=organizer).json()
+    assert (event["venue_name"], event["capacity"], event["registered"]) == ("Luay Shamoot", 70, 2)
+    event = api.get(f"/events/{past}", headers=organizer).json()
+    assert (event["venue_name"], event["capacity"]) == ("Friendship Auditorium", 8)
 
 
 def test_public_server_has_no_demo_accounts(api, monkeypatch):
@@ -433,7 +509,7 @@ def test_public_server_has_no_demo_accounts(api, monkeypatch):
 
 def test_twenty_students_one_seat(api):
     """20 people register at the same moment for one seat. Exactly one gets it."""
-    event_id = published_event(api, capacity=1)
+    event_id = published_event(api, venue_id=small_room(api, 1))
     people = [sign_up(api, f"s{number}") for number in range(20)]
     with ThreadPoolExecutor(20) as pool:
         answers = list(pool.map(lambda person: register(api, event_id, person), people))
@@ -512,15 +588,13 @@ def test_tickets_say_when_feedback_was_given(api):
 
 def test_open_area_has_no_seat_limit(api):
     organizer, venue = login(api, "organizer"), 4  # Orange Square
-    event_id = published_event(api, venue_id=venue, capacity=30)  # the number is ignored
+    event_id = published_event(api, venue_id=venue)
     event = api.get(f"/events/{event_id}", headers=organizer).json()
     assert event["open_area"] and event["capacity"] == 0 and event["places_left"] > 0
     codes = [register(api, event_id, sign_up(api, f"b{n}")).json() for n in range(4)]
     assert {code["status"] for code in codes} == {"confirmed"}
     assert scan(api, event_id, codes[0]["ticket_code"], organizer).status_code == 200
     assert scan(api, event_id, codes[0]["ticket_code"], organizer).status_code == 409
-    for data in (event_data(hour=12, capacity=0), event_data(hour=12, capacity=0, venue_id=None)):
-        assert api.post("/events", json=data, headers=organizer).status_code == 400
 
 
 def test_bazaar_does_not_clash_with_a_lecture(api):
@@ -542,13 +616,13 @@ def test_registration_during_the_event(api, venue, capacity, status):
 
 
 def test_moving_to_an_open_area_gives_everyone_a_ticket(api):
-    event_id = published_event(api, capacity=1)
+    event_id = published_event(api, venue_id=small_room(api, 1))
     people = [sign_up(api, f"m{n}") for n in range(3)]
     assert [register(api, event_id, p).json()["status"] for p in people] == ["confirmed"] + ["waitlist"] * 2
     organizer = login(api, "organizer")
     api.patch(f"/events/{event_id}", json=event_data(venue_id=4), headers=organizer)
     assert api.get(f"/events/{event_id}/insights", headers=organizer).json()["confirmed"] == 3
-    back = api.patch(f"/events/{event_id}", json=event_data(capacity=2), headers=organizer)
+    back = api.patch(f"/events/{event_id}", json=event_data(venue_id=small_room(api, 2)), headers=organizer)
     assert back.status_code == 409  # three people do not fit on two seats
 
 

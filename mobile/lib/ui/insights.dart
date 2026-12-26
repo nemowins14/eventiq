@@ -1,4 +1,4 @@
-// The Insights page: statistics with charts, free venue slots and the Power BI connection.
+// The Insights page: statistics with charts and the Power BI connection.
 // The server calculates the numbers (backend/insights.py). This file only shows them.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,24 +19,10 @@ class InsightsPage extends StatefulWidget {
 class _InsightsPageState extends State<InsightsPage> {
   static const periods = {3: '3 months', 6: '6 months', 12: '12 months', 0: 'All time'};
   int months = 6;
-  List<Json>? slots;
 
   Future<dynamic> load() {
     final offset = DateTime.now().timeZoneOffset.inMinutes;
     return EventApi.instance.get('/insights/report?months=$months&timezone_offset_minutes=$offset');
-  }
-
-  /// Free slots for an event with 30 people and 90 minutes, near 12:00.
-  Future<void> findSlots() async {
-    await attempt(() async {
-      final result = await EventApi.instance.post('/scheduling/recommendations', {
-        'capacity': 30,
-        'duration_minutes': 90,
-        'preferred_hour': 12,
-        'timezone_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,
-      });
-      if (mounted) setState(() => slots = List<Json>.from(result['recommendations']));
-    });
   }
 
   @override
@@ -89,7 +75,6 @@ class _InsightsPageState extends State<InsightsPage> {
               ],
               ...comingEvents(report['coming'], reload),
               if (report['finished_events'] > 0) ...charts(report, reload),
-              ...freeSlots(),
               const Heading('More analysis'),
               PressCard(
                 onTap: () => openPage(context, const PowerBiPage()),
@@ -392,35 +377,6 @@ class _InsightsPageState extends State<InsightsPage> {
           ],
         ),
       ),
-    ];
-  }
-
-  // ------------------------------ free venue slots
-
-  List<Widget> freeSlots() {
-    return [
-      const Heading('Free venue slots'),
-      const SmallNote(
-        'For an event with 30 people and 90 minutes, in the next 7 days, '
-        'Sunday to Thursday between 8:00 and 17:00.',
-      ),
-      OutlinedButton.icon(
-        onPressed: findSlots,
-        icon: const Icon(Icons.search_outlined),
-        label: const Text('Find available slots'),
-      ),
-      const SizedBox(height: 16),
-      if (slots != null && slots!.isEmpty)
-        const EmptyNote('No free slots were found.', icon: Icons.event_busy_outlined),
-      if (slots != null && slots!.isNotEmpty)
-        Panel.rows([
-          for (final slot in slots!)
-            Tile(
-              leading: const IconTile(Icons.event_available_outlined),
-              title: Text(slot['venue_name']),
-              subtitle: Text(dateText(slot['starts_at'])),
-            ),
-        ]),
     ];
   }
 }

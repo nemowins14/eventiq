@@ -25,8 +25,8 @@ EventIQ/
         ├── core/charts.dart    the charts
         ├── ui/auth.dart        login, sign-up, server address
         ├── ui/student.dart     discover, tickets, feedback, profile
-        ├── ui/organizer.dart   events, check-in, feedback, tasks
-        ├── ui/insights.dart    statistics, free venues, Power BI
+        ├── ui/organizer.dart   events, free venues, check-in, feedback, tasks
+        ├── ui/insights.dart    statistics and Power BI
         ├── ui/team.dart        who can manage a club or check tickets
         └── ui/admin.dart       approvals, accounts, venues, organizations
 ```

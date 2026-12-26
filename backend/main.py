@@ -15,6 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.security import (
     HTTPAuthorizationCredentials, HTTPBasic, HTTPBasicCredentials, HTTPBearer,
 )
+from pydantic import AwareDatetime
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, joinedload
 
@@ -23,7 +24,7 @@ import insights
 import schemas
 from db import (
     Event, Expense, Feedback, Membership, Notification, Organization,
-    Registration, Task, User, Venue, get_db, now, setup_database,
+    Registration, Task, User, Venue, engine, get_db, now, setup_database,
 )
 from security import (
     REPORT_KEY_DAYS, check_password, create_report_key, create_token, hash_password,
@@ -36,6 +37,8 @@ from security import (
 @asynccontextmanager
 async def lifespan(_):
     setup_database()
+    with Session(engine) as db:
+        remove_old_venues(db)
     yield
 
 
@@ -279,7 +282,16 @@ def change_password(data: schemas.NewPasswordIn, user: User = Depends(current_us
 
 
 JORDAN = timedelta(hours=3)  # Jordan is 3 hours ahead of UTC all year
-CLOSING_HOUR = 17
+OPENING_HOUR, CLOSING_HOUR = 8, 17
+CLOSED_DAYS = (4, 5)  # Friday and Saturday (0 = Monday)
+CATEGORIES = ["Workshop", "Seminar", "Company talk", "Career fair", "Bazaar", "Competition",
+              "Exhibition", "Club meeting", "Social", "Cultural", "Sports", "Volunteering",
+              "Miscellaneous"]
+
+
+@app.get("/categories")
+def categories(user: User = Depends(current_user)):
+    return CATEGORIES
 
 
 def ends_after_closing(start, end):
@@ -297,23 +309,21 @@ def check_event_rules(db, data, event_id=None):
         raise HTTPException(400, "The event must start in the future")
     old = db.get(Event, event_id) if event_id else None
     same_time = old is not None and (old.starts_at, old.ends_at) == (start, end)
-    if ends_after_closing(start, end) and not same_time:  # older late events can still be edited
+    # Older events at a time that is no longer allowed can still be edited.
+    if (start + JORDAN).weekday() in CLOSED_DAYS and not same_time:
+        raise HTTPException(400, "The university is closed on Friday and Saturday. Choose another day.")
+    if ends_after_closing(start, end) and not same_time:
         raise HTTPException(400, f"The university closes at {CLOSING_HOUR}:00. "
                                  "Choose an earlier time or a shorter event.")
-    if data.venue_id is not None:
-        # The lock stops two events from booking the same venue at the same moment.
-        venue = db.get(Venue, data.venue_id, with_for_update=True)
-        if venue is None:
-            raise HTTPException(404, "Venue not found")
-        if venue.capacity == 0:
-            data.capacity = 0  # an open area has no seats
-        elif data.capacity > venue.capacity:
-            raise HTTPException(400, f"{venue.name} has only {venue.capacity} seats")
-        if venue_conflict(db, venue.venue_id, start, end, event_id):
-            raise HTTPException(409, "The venue is already booked at this time")
-    if data.capacity == 0 and (data.venue_id is None or venue.capacity > 0):
-        raise HTTPException(400, "Enter the number of seats")
-    return start, end
+    if data.category not in CATEGORIES and (old is None or old.category != data.category):
+        raise HTTPException(400, "Choose a category from the list")
+    # The lock stops two events from booking the same venue at the same moment.
+    venue = db.get(Venue, data.venue_id, with_for_update=True)
+    if venue is None:
+        raise HTTPException(404, "Venue not found")
+    if venue_conflict(db, venue.venue_id, start, end, event_id):
+        raise HTTPException(409, f"{venue.name} is already occupied at this time")
+    return start, end, venue
 
 
 def venue_conflict(db, venue_id, start, end, ignore_event_id=None):
@@ -359,9 +369,9 @@ def create_event(data: schemas.NewEventIn, user: User = Depends(staff_user),
                  db: Session = Depends(get_db)):
     find(db, Organization, data.organization_id, "Organization")
     need_access(db, user, data.organization_id, "organizer")
-    start, end = check_event_rules(db, data)
+    start, end, venue = check_event_rules(db, data)
     event = Event(title=data.title, description=data.description, category=data.category,
-                  capacity=data.capacity, venue_id=data.venue_id, starts_at=start, ends_at=end,
+                  capacity=venue.capacity, venue_id=data.venue_id, starts_at=start, ends_at=end,
                   organization_id=data.organization_id, status="pending")
     db.add(event)
     for admin_id in db.scalars(select(User.user_id).where(User.role == "admin")):
@@ -376,13 +386,13 @@ def edit_event(event_id: int, data: schemas.EventIn, user: User = Depends(staff_
     event = managed_event(db, user, event_id)
     if event.status not in ("pending", "published"):
         raise HTTPException(409, f"A {event.status} event cannot be edited")
-    start, end = check_event_rules(db, data, event_id)
-    if 0 < data.capacity < confirmed_seats(db, event_id):
-        raise HTTPException(409, "More people are already registered than this capacity")
+    start, end, venue = check_event_rules(db, data, event_id)
+    if 0 < venue.capacity < confirmed_seats(db, event_id):
+        raise HTTPException(409, f"More people are registered than {venue.name} has seats")
 
     moved = (event.starts_at, event.ends_at, event.venue_id) != (start, end, data.venue_id)
     event.title, event.description, event.category = data.title, data.description, data.category
-    event.capacity, event.venue_id = data.capacity, data.venue_id
+    event.capacity, event.venue_id = venue.capacity, data.venue_id
     event.starts_at, event.ends_at = start, end
     fill_free_seats(db, event)  # a larger capacity may help the waiting list
     if moved:
@@ -749,36 +759,6 @@ def attendance_forecast(user: User = Depends(staff_user), db: Session = Depends(
             "baseline_attendance_probability": round(attended / confirmed, 3)}
 
 
-@app.post("/scheduling/recommendations")
-def free_slots(data: schemas.SlotSearchIn, user: User = Depends(staff_user),
-               db: Session = Depends(get_db)):
-    """Look for free venues in the next seven days, near the preferred hour.
-
-    Only while the university is open: Sunday to Thursday, 8:00 to 17:00.
-    """
-    offset = timedelta(minutes=data.timezone_offset_minutes)
-    today = (now() + offset).replace(hour=0, minute=0, second=0, microsecond=0)
-    venues = db.scalars(select(Venue).where(
-        Venue.capacity >= data.capacity).order_by(Venue.capacity)).all()  # best fit first
-    slots = []
-    for day in range(1, 8):
-        date = today + timedelta(days=day)
-        if date.weekday() in (4, 5):  # Friday and Saturday
-            continue
-        for venue in venues:
-            for hour in (data.preferred_hour, data.preferred_hour - 2, data.preferred_hour + 2):
-                start = date + timedelta(hours=hour)
-                end = start + timedelta(minutes=data.duration_minutes)
-                if hour < 8 or end > date + timedelta(hours=CLOSING_HOUR):
-                    continue
-                start, end = start - offset, end - offset  # local time to UTC
-                if not venue_conflict(db, venue.venue_id, start, end):
-                    slots.append({"venue_id": venue.venue_id, "venue_name": venue.name,
-                                  "starts_at": time_text(start)})
-                    break  # one suggestion per venue and day is enough
-    return {"recommendations": slots}
-
-
 # ================================================================ 9 Notifications
 
 
@@ -822,6 +802,45 @@ def read_notification(notification_id: int, user: User = Depends(current_user),
 @app.get("/venues")
 def venues(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return [venue_json(venue) for venue in db.scalars(select(Venue).order_by(Venue.name))]
+
+
+@app.get("/venues/availability")
+def venue_availability(starts_at: AwareDatetime, ends_at: AwareDatetime, event_id: int = 0,
+                       user: User = Depends(staff_user), db: Session = Depends(get_db)):
+    """Every venue, and if it is free at this time. event_id is the event that is being edited."""
+    start, end = to_utc(starts_at), to_utc(ends_at)
+    midnight = (start + JORDAN).replace(hour=0, minute=0, second=0, microsecond=0) - JORDAN
+    opening = max(midnight + timedelta(hours=OPENING_HOUR), now())
+    closing = midnight + timedelta(hours=CLOSING_HOUR)
+    bookings = db.scalars(select(Event).where(
+        Event.status.in_(["pending", "published"]), Event.event_id != event_id,
+        Event.starts_at < max(end, closing), Event.ends_at > min(start, midnight),
+    ).order_by(Event.starts_at)).all()
+
+    result = []
+    for venue in db.scalars(select(Venue).order_by(Venue.capacity.desc(), Venue.name)):
+        booked = [event for event in bookings if event.venue_id == venue.venue_id]
+        clashes = [event for event in booked if event.starts_at < end and event.ends_at > start]
+        result.append({
+            **venue_json(venue), "free": not clashes,
+            "occupied": [time_range(event.starts_at, event.ends_at) for event in clashes],
+            "free_times": [time_range(*gap) for gap in free_gaps(booked, opening, closing)],
+        })
+    return result
+
+
+def time_range(start, end):
+    return {"starts_at": time_text(start), "ends_at": time_text(end)}
+
+
+def free_gaps(booked, opening, closing):
+    """The times of at least 30 minutes between the bookings of one day."""
+    gaps, free_from = [], opening
+    for event in booked:
+        gaps.append((free_from, min(event.starts_at, closing)))
+        free_from = max(free_from, event.ends_at)
+    gaps.append((free_from, closing))
+    return [(start, end) for start, end in gaps if end - start >= timedelta(minutes=30)]
 
 
 @app.get("/organizations")
@@ -986,6 +1005,31 @@ def remove_example_events(admin: User = Depends(admin_user), db: Session = Depen
     demo_history.remove_history(db)
     db.commit()
     return {"events": 0}
+
+
+def remove_old_venues(db):
+    """Hall A and Lab 1 were invented for version 1.0. Move their events and delete them."""
+    halls = {venue.name: venue for venue in db.scalars(select(Venue).where(Venue.capacity > 0))}
+    for old_name, new_name in (("Hall A", "Friendship Auditorium"), ("Lab 1", "PC Lab")):
+        if old_name not in halls:
+            continue
+        for event in db.scalars(select(Event).where(Event.venue_id == halls[old_name].venue_id)).all():
+            if event.status not in ("pending", "published") or event.ends_at <= now():
+                event.venue_id = halls[new_name].venue_id  # finished: the statistics stay the same
+                continue
+            # A coming event needs a hall that is free and large enough.
+            people = confirmed_seats(db, event.event_id)
+            hall = next((halls[name] for name in (new_name, "Luay Shamoot", "Friendship Auditorium", "PC Lab")
+                         if halls[name].capacity >= people and not venue_conflict(
+                             db, halls[name].venue_id, event.starts_at, event.ends_at, event.event_id)), None)
+            event.venue_id = hall.venue_id if hall else None
+            if hall:
+                event.capacity = hall.capacity
+                fill_free_seats(db, event)
+            db.flush()
+        db.flush()
+        db.delete(halls[old_name])
+    db.commit()
 
 
 @app.post("/admin/organizations", status_code=201)

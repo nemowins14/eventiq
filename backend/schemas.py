@@ -33,9 +33,8 @@ class NewPasswordIn(BaseModel):
 class EventIn(BaseModel):
     title: Text(4)
     description: Text(0, 2000) = ""
-    category: Text(2, 40) = "General"
-    capacity: int = Field(ge=0, le=10_000)  # 0 only in an open area
-    venue_id: int | None = None
+    category: Text(2, 40)  # one of CATEGORIES in main.py
+    venue_id: int  # the number of seats comes from the venue
     starts_at: AwareDatetime  # the time zone is required
     ends_at: AwareDatetime
 
@@ -92,10 +91,3 @@ class TeamMemberIn(EmailModel):
 
 class BlockIn(BaseModel):
     blocked: bool
-
-
-class SlotSearchIn(BaseModel):
-    capacity: int = Field(ge=1, le=10_000)
-    duration_minutes: int = Field(ge=15, le=720)
-    preferred_hour: int = Field(ge=0, le=23)
-    timezone_offset_minutes: int = Field(default=0, ge=-840, le=840)

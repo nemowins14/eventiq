@@ -256,16 +256,18 @@ def setup_database():
                 db.add(Membership(user_id=person.user_id, org_role=access,
                                   organization_id=club.organization_id))
 
-        def demo_event(title, category, days, venue, capacity, status):
+        def demo_event(title, category, days, venue, status):
             start = now().replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=days)
+            while start.weekday() in (4, 5):  # closed on Friday and Saturday
+                start += timedelta(days=1)
             return Event(title=title, category=category, venue_id=venue.venue_id,
-                         organization_id=club.organization_id, capacity=capacity, status=status,
+                         organization_id=club.organization_id, capacity=venue.capacity, status=status,
                          description=f"{title}: a demonstration event.",
                          starts_at=start, ends_at=start + timedelta(hours=2))
 
         db.add_all([
-            demo_event("Introduction to Power BI", "Workshop", 5, lab, 30, "published"),
-            demo_event("Cybersecurity Talk", "Seminar", 8, hall, 80, "published"),
-            demo_event("Flutter for Beginners", "Workshop", 12, lab, 25, "pending"),
+            demo_event("Introduction to Power BI", "Workshop", 5, lab, "published"),
+            demo_event("Cybersecurity Talk", "Seminar", 8, hall, "published"),
+            demo_event("Flutter for Beginners", "Workshop", 12, lab, "pending"),
         ])
         db.commit()
