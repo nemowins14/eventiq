@@ -127,6 +127,17 @@ jobs:
           path: site
       - id: pages
         uses: actions/deploy-pages@v4
+      - run: flutter build web --release --no-wasm-dry-run --base-href /app/ --dart-define=SERVER=$SERVER
+        working-directory: mobile
+      - name: Put the page for eventiq-psut.onrender.com on the website branch
+        run: |
+          rm -rf site/app && cp -r mobile/build/web site/app
+          cd site && git init -q -b website && git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Website $VERSION"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" website
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   release:
     needs: [android, windows]

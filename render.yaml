@@ -20,8 +20,8 @@ services:
         generateValue: true
       - key: EVENTIQ_ADMIN_PASSWORD # read it in the Render dashboard
         generateValue: true
-      - key: EVENTIQ_ORIGINS # the only website that may use the server
-        value: https://nemowins14.github.io
+      - key: EVENTIQ_ORIGINS # the only websites that may use the server
+        value: https://eventiq-psut.onrender.com,https://nemowins14.github.io
 
 databases:
   - name: eventiq-db

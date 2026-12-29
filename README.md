@@ -2,7 +2,7 @@
 
 An app for planning, running and attending university events.
 
-**Download: https://nemowins14.github.io/eventiq/** (iPhone, Android and Windows)
+**Download: https://eventiq-psut.onrender.com** (iPhone, Android and Windows)
 
 The steps below run EventIQ on your own computer, with demo accounts.
 
@@ -131,6 +131,9 @@ address in the app. Use demo data only, because this address is public.
 
 Every push to `main` runs `.github/workflows/publish.yml`. It tests the server, builds the
 Android and Windows apps, and publishes the download page in `site/`.
+It also puts the finished page on the `website` branch, which `eventiq-psut.onrender.com` shows.
+Render does not notice new versions: open the server and the site in its dashboard and choose
+Manual Deploy > Deploy latest commit.
 The online server is described in `render.yaml`. It has no demo accounts. Its administrator is
 `admin@eventiq.test`, and the password is in the Render dashboard (EVENTIQ_ADMIN_PASSWORD).
 To change it, edit that value and choose Save, rebuild and deploy.
