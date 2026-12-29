@@ -517,6 +517,22 @@ def test_twenty_students_one_seat(api):
     assert statuses.count("confirmed") == 1 and statuses.count("waitlist") == 19
 
 
+def test_hundred_students_at_the_same_moment(api):
+    """More requests than database connections. They wait for their turn, and nobody gets an error."""
+    event_id = published_event(api, venue_id=small_room(api, 60))
+    with db.Session(db.engine) as session:
+        people = [db.User(name=f"Student {number}", email=f"crowd{number}@eventiq.test",
+                          password_hash="not used") for number in range(100)]
+        session.add_all(people)
+        session.commit()
+        headers = [{"Authorization": f"Bearer {security.create_token(person.user_id)}"} for person in people]
+    with ThreadPoolExecutor(100) as pool:
+        answers = list(pool.map(lambda person: register(api, event_id, person), headers))
+    assert [answer.status_code for answer in answers] == [201] * 100
+    statuses = [answer.json()["status"] for answer in answers]
+    assert statuses.count("confirmed") == 60 and statuses.count("waitlist") == 40
+
+
 def test_same_ticket_scanned_at_the_same_time(api):
     organizer = login(api, "organizer")
     code = register(api, 1, login(api, "student")).json()["ticket_code"]

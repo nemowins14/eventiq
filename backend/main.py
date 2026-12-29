@@ -4,6 +4,7 @@ Sections: 1 Setup   2 Helpers   3 Accounts   4 Events   5 Registrations
           6 Check-in   7 Event work   8 Insights   9 Notifications   10 Clubs and teams
           11 Administration
 """
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import timedelta, timezone
@@ -23,7 +24,7 @@ import demo_history
 import insights
 import schemas
 from db import (
-    Event, Expense, Feedback, Membership, Notification, Organization,
+    CONNECTIONS, Event, Expense, Feedback, Membership, Notification, Organization,
     Registration, Task, User, Venue, engine, get_db, now, setup_database,
 )
 from security import (
@@ -35,7 +36,8 @@ from security import (
 
 
 @asynccontextmanager
-async def lifespan(_):
+async def lifespan(app):
+    app.state.turns = asyncio.Semaphore(CONNECTIONS)  # see wait_for_turn in db.py
     setup_database()
     with Session(engine) as db:
         remove_old_venues(db)

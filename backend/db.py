@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Integer, String,
     UniqueConstraint, create_engine, event as sa_event, inspect, select, text,
@@ -20,10 +20,15 @@ DATABASE_URL = os.getenv("EVENTIQ_DB", f"sqlite:///{DATABASE_FILE}")
 DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
+# How many requests may use the database at the same moment. The others wait for their turn.
+# This must stay below 40, the number of requests that FastAPI can work on in parallel.
+CONNECTIONS = 15
+
 engine = create_engine(
     DATABASE_URL,
     connect_args={"timeout": 30, "check_same_thread": False} if IS_SQLITE else {},
     pool_pre_ping=True,
+    pool_size=CONNECTIONS,
 )
 
 if IS_SQLITE:
@@ -41,7 +46,18 @@ if IS_SQLITE:
         connection.exec_driver_sql("BEGIN IMMEDIATE" if writing else "BEGIN")
 
 
-def get_db(request: Request):
+async def wait_for_turn(request: Request):
+    """Let only as many requests continue as there are connections.
+
+    Waiting here is free. Without it, many requests at the same moment would block
+    each other: some hold a connection and wait for a worker, the others hold a
+    worker and wait for a connection.
+    """
+    async with request.app.state.turns:
+        yield
+
+
+def get_db(request: Request, _=Depends(wait_for_turn)):
     """Give each request one session. If anything fails, nothing is saved."""
     with Session(engine, expire_on_commit=False) as db:
         if request.method != "GET":
