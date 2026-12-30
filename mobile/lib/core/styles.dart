@@ -367,7 +367,12 @@ Future<bool> confirm(
 }
 
 /// Ask for one or more short texts. Returns null if the user cancels.
-Future<List<String>?> askTexts(BuildContext context, String title, List<String> labels) {
+Future<List<String>?> askTexts(
+  BuildContext context,
+  String title,
+  List<String> labels, {
+  bool hidePasswords = true,
+}) {
   final values = List.filled(labels.length, '');
   return showDialog<List<String>>(
     context: context,
@@ -382,7 +387,7 @@ Future<List<String>?> askTexts(BuildContext context, String title, List<String> 
                 padding: const EdgeInsets.only(top: 16),
                 child: TextField(
                   decoration: InputDecoration(labelText: labels[i]),
-                  obscureText: labels[i].contains('password'),
+                  obscureText: hidePasswords && labels[i].contains('password'),
                   onChanged: (text) => values[i] = text.trim(),
                 ),
               ),

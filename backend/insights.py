@@ -83,25 +83,25 @@ def average_rating(events):
 # ---------------------------------------------------------------- the report
 
 
-def report(db, clubs, months, offset_minutes, own=None):
-    """Everything the Insights page shows. months=0 means all time.
+def report(db, clubs, period, offset_minutes, own=None):
+    """Everything the Insights page shows. period is (start, end), or None for all time.
 
     clubs are the organizations in the statistics, and own are those that the user manages.
     """
     everything = load(db, clubs)
     offset = timedelta(minutes=offset_minutes)
     finished = [event for event in everything if event["finished"]]
-    length = timedelta(days=30.4 * months)
-    start = now() - length
-    if months:
-        past = [event for event in finished if event["event"].starts_at >= start]
-        before = [event for event in finished if start - length <= event["event"].starts_at < start]
+    if period:
+        start, end = period
+        past = [event for event in finished if start <= event["event"].starts_at < end]
+        # The same length of time just before the period, to compare with.
+        earlier = start - (end - start)
+        before = [event for event in finished if earlier <= event["event"].starts_at < start]
     else:
         past, before = finished, []
     local = {event["event"].event_id: event["event"].starts_at + offset for event in past}
 
     return {
-        "months": months,
         "finished_events": len(past),
         "numbers": numbers(past),
         "before": numbers(before) if before else None,

@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:eventiq/core/api.dart';
 import 'package:eventiq/core/styles.dart';
+import 'package:eventiq/ui/admin.dart';
 import 'package:eventiq/ui/insights.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -150,7 +151,7 @@ void main() {
         answer = data;
         await open(tester, const InsightsPage(), width, text);
         expect(tester.takeException(), isNull);
-        expect(find.text('Month by month'), name == 'empty' ? findsNothing : findsOneWidget);
+        expect(find.text('Month by month'), name == 'full' ? findsOneWidget : findsNothing);
         expect(find.text('Connect Power BI'), findsOneWidget);
       });
     }
@@ -181,7 +182,7 @@ void main() {
     await open(tester, const InsightsPage(), 420, 1);
     expect(paths.last, contains('scope=all'));
     expect(find.textContaining('ACM Club'), findsOneWidget);
-    expect(find.text('20%'), findsOneWidget); // no-shows
+    expect(find.text('110'), findsOneWidget); // 987 visitors at 9 events
     // Only our own event can be opened.
     expect(find.byIcon(Icons.chevron_right_outlined), findsNWidgets(2)); // the other is Power BI
     await tester.tap(find.text('My organization'));
@@ -192,6 +193,48 @@ void main() {
     expect(find.text('My organization'), findsNothing);
     EventApi.instance.user = null;
   });
+
+  testWidgets('short periods send a start and an end', (tester) async {
+    answer = full;
+    await open(tester, const InsightsPage(), 1000, 1);
+    await tester.tap(find.text('2 weeks'));
+    await tester.pumpAndSettle();
+    final sent = Uri.parse(paths.last).queryParameters;
+    final start = DateTime.parse(sent['start']!), end = DateTime.parse(sent['end']!);
+    expect(end.difference(start).inDays, 14);
+    expect(find.text('Up from 71% in the 2 weeks before'), findsOneWidget);
+    await tester.tap(find.text('1 month'));
+    await tester.pumpAndSettle();
+    expect(find.text('Up from 71% in the month before'), findsOneWidget);
+    await tester.tap(find.text('Choose dates'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose the first and the last day'), findsOneWidget);
+  });
+
+  for (final text in [1.0, 2.0]) {
+    testWidgets('team accounts page, text x$text', (tester) async {
+      answer = {
+        'organization': 'Careem',
+        'password': 'careem9876',
+        'created': [
+          {'email': 'careem_main@gmail.com', 'access': 'leader'},
+        ],
+        'skipped': ['careem1@gmail.com'],
+      };
+      final clubs = [
+        {'id': 1, 'name': 'Careem'},
+      ];
+      await open(tester, TeamAccountsPage(clubs), 320, text);
+      await tester.enterText(find.byType(TextField), '9876');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Create accounts'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Password: careem9876'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final text in [1.0, 2.0]) {
     testWidgets('Power BI page, text x$text', (tester) async {

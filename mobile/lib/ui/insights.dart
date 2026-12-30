@@ -17,8 +17,19 @@ class InsightsPage extends StatefulWidget {
 }
 
 class _InsightsPageState extends State<InsightsPage> {
-  static const periods = {3: '3 months', 6: '6 months', 12: '12 months', 0: 'All time'};
-  int months = 6;
+  /// The number of days of each period. 0 means all time.
+  static const periods = {
+    '2 weeks': 14,
+    '1 month': 30,
+    '3 months': 91,
+    '6 months': 182,
+    '12 months': 365,
+    'All time': 0,
+  };
+  String period = '6 months';
+
+  /// The first and the last day, if the user chose own dates.
+  DateTimeRange? dates;
 
   /// Administrators always see every event, so only organizers can choose.
   final bool canChoose = EventApi.instance.user?['role'] != 'admin';
@@ -26,8 +37,60 @@ class _InsightsPageState extends State<InsightsPage> {
 
   Future<dynamic> load() {
     final offset = DateTime.now().timeZoneOffset.inMinutes;
+    final days = periods[period]!;
+    final end = dates == null
+        ? DateTime.now()
+        : DateTime(dates!.end.year, dates!.end.month, dates!.end.day + 1);
+    final start = dates?.start ?? end.subtract(Duration(days: days));
+    final time = dates == null && days == 0
+        ? 'months=0'
+        : 'start=${start.toUtc().toIso8601String()}&end=${end.toUtc().toIso8601String()}';
     return EventApi.instance.get(
-      '/insights/report?months=$months&scope=$scope&timezone_offset_minutes=$offset',
+      '/insights/report?$time&scope=$scope&timezone_offset_minutes=$offset',
+    );
+  }
+
+  Future<void> chooseDates() async {
+    final chosen = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2025),
+      lastDate: DateTime.now(),
+      initialDateRange: dates,
+      helpText: 'Choose the first and the last day',
+      saveText: 'Show',
+    );
+    if (chosen != null && mounted) setState(() => dates = chosen);
+  }
+
+  String dayText(DateTime day) => '${day.day} ${monthName(day.month)} ${day.year}';
+
+  String get shownPeriod => dates != null
+      ? '${dayText(dates!.start)} – ${dayText(dates!.end)}'
+      : period == 'All time'
+      ? 'all time'
+      : 'last $period'.replaceFirst('1 month', 'month');
+
+  /// For example "the 6 months before".
+  String get earlier {
+    if (dates == null) return 'the $period before'.replaceFirst('1 month ', 'month ');
+    final days = (dates!.duration.inHours / 24).round() + 1;
+    return days == 1 ? 'the day before' : 'the $days days before';
+  }
+
+  Widget periodChip(String text, bool selected, VoidCallback onTap, {IconData? icon}) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        avatar: icon == null ? null : Icon(icon, size: 18, color: selected ? Colors.white : navy),
+        label: Text(text),
+        selected: selected,
+        showCheckmark: false,
+        selectedColor: navy,
+        backgroundColor: Colors.white,
+        side: BorderSide(color: selected ? navy : line),
+        labelStyle: TextStyle(fontWeight: FontWeight.w700, color: selected ? Colors.white : navy),
+        onSelected: (_) => onTap(),
+      ),
     );
   }
 
@@ -65,36 +128,32 @@ class _InsightsPageState extends State<InsightsPage> {
           padding: EdgeInsets.fromLTRB(sides.left, 12, sides.right, 0),
           child: Row(
             children: [
-              for (final MapEntry(key: length, value: name) in periods.entries)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(name),
-                    selected: months == length,
-                    showCheckmark: false,
-                    selectedColor: navy,
-                    backgroundColor: Colors.white,
-                    side: BorderSide(color: months == length ? navy : line),
-                    labelStyle: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: months == length ? Colors.white : navy,
-                    ),
-                    onSelected: (_) => setState(() => months = length),
-                  ),
-                ),
+              periodChip(
+                dates == null ? 'Choose dates' : shownPeriod,
+                dates != null,
+                chooseDates,
+                icon: Icons.date_range_outlined,
+              ),
+              for (final name in periods.keys)
+                periodChip(name, dates == null && period == name, () {
+                  setState(() {
+                    period = name;
+                    dates = null;
+                  });
+                }),
             ],
           ),
         ),
         Expanded(
           child: DataView<dynamic>(
-            key: ValueKey((scope, months)),
-            name: 'insights $scope $months',
+            key: ValueKey((scope, period, dates)),
+            name: 'insights $scope ${dates ?? period}',
             load: load,
             builder: (report, reload) => [
               if (report['finished_events'] == 0)
                 const EmptyNote(
                   'There are no finished events in this period. '
-                  'The charts appear after your first event has ended.',
+                  'Choose a longer period, or wait until an event has ended.',
                   icon: Icons.insights_outlined,
                 )
               else ...[
@@ -147,7 +206,7 @@ class _InsightsPageState extends State<InsightsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('Attendance', style: white),
+          Text('Attendance  •  $shownPeriod', style: white),
           Align(
             alignment: Alignment.centerLeft,
             child: FittedBox(
@@ -186,9 +245,8 @@ class _InsightsPageState extends State<InsightsPage> {
                 Expanded(
                   child: Text(
                     difference == 0
-                        ? 'The same as the $months months before'
-                        : '${difference.abs()} points ${difference > 0 ? 'higher' : 'lower'} '
-                              'than the $months months before',
+                        ? 'The same as in $earlier'
+                        : '${difference > 0 ? 'Up' : 'Down'} from $before% in $earlier',
                     style: white,
                   ),
                 ),
@@ -201,15 +259,13 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   List<Widget> numberCards(Json numbers) {
-    final int? came = numbers['attendance'];
-    final noShows = came == null ? null : 100 - came;
+    final int events = numbers['events'];
     return [
       NumberRow(
         NumberCard(
-          'No-shows',
-          percentText(noShows),
-          Icons.person_off_outlined,
-          progress: (noShows ?? 0) / 100,
+          'Visitors per event, on average',
+          events == 0 ? 0 : (numbers['attended'] / events).round(),
+          Icons.groups_outlined,
         ),
         NumberCard(
           'Seats filled',
@@ -335,21 +391,23 @@ class _InsightsPageState extends State<InsightsPage> {
           ],
         ),
       ),
-      ChartCard(
-        title: 'Month by month',
-        note: 'Touch the chart to see one month.',
-        legend: const [LegendItem(sky, 'Registered'), LegendItem(strong, 'Attended')],
-        child: TrendChart([
-          for (final month in trend)
-            (
-              label: monthName(month['month']),
-              name: '${monthName(month['month'])} ${month['year']}',
-              events: month['events'],
-              registered: month['registered'],
-              attended: month['attended'],
-            ),
-        ]),
-      ),
+      // One month alone is not a trend.
+      if (trend.length > 1)
+        ChartCard(
+          title: 'Month by month',
+          note: 'Touch the chart to see one month.',
+          legend: const [LegendItem(sky, 'Registered'), LegendItem(strong, 'Attended')],
+          child: TrendChart([
+            for (final month in trend)
+              (
+                label: monthName(month['month']),
+                name: '${monthName(month['month'])} ${month['year']}',
+                events: month['events'],
+                registered: month['registered'],
+                attended: month['attended'],
+              ),
+          ]),
+        ),
       ChartCard(
         title: 'Latest events',
         note: canChoose && scope == 'all'

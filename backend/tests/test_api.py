@@ -804,6 +804,72 @@ def test_organizers_can_see_the_insights_of_everyone(api):
         assert api.get(path + "&scope=all", headers=login(api, name)).status_code == 403
 
 
+def test_insights_of_chosen_dates(api):
+    organizer = login(api, "organizer")
+    finished_event(4, 3, title="Ours")
+    everything = api.get("/insights/report?months=0", headers=organizer).json()["finished_events"]
+    assert everything == 1
+
+    def read(start, end):
+        times = {"start": (datetime.now(timezone.utc) + timedelta(days=start)).isoformat(),
+                 "end": (datetime.now(timezone.utc) + timedelta(days=end)).isoformat()}
+        return api.get("/insights/report", params=times, headers=organizer)
+
+    assert read(-400, 1).json()["finished_events"] == 1
+    assert read(-800, -400).json()["finished_events"] == 0
+    assert read(1, -1).status_code == 400
+
+
+def test_team_accounts(api):
+    admin = login(api, "admin")
+    clubs = {club["name"]: club["id"] for club in api.get("/organizations", headers=admin).json()}
+    api.post("/auth/register", json={"name": "Someone Else", "email": "careem1@gmail.com",
+                                     "password": "MyOwn123!"})
+
+    def create(name, headers=admin, ending="9876"):
+        return api.post(f"/organizations/{clubs[name]}/team-accounts", json={"ending": ending},
+                        headers=headers)
+
+    result = create("Careem").json()
+    assert result["password"] == "careem9876"
+    assert [row["email"] for row in result["created"]] == [
+        "careem_main@gmail.com", "careem_organize@gmail.com", "careem2@gmail.com"]
+    assert result["skipped"] == ["careem1@gmail.com"]  # somebody else's account is not touched
+    team = api.get(f"/organizations/{clubs['Careem']}/team", headers=admin).json()
+    assert len(team) == 3
+    assert create("Careem").json()["created"] == []
+
+    answer = api.post("/auth/login", json={"email": "careem_main@gmail.com", "password": "careem9876"})
+    main = {"Authorization": "Bearer " + answer.json()["token"]}
+    assert api.get(f"/organizations/{clubs['Careem']}/team", headers=main).status_code == 200
+    assert create("BLK", headers=main).status_code == 403
+    assert create("BLK").json()["password"] == "blkteam9876"
+    assert create("BLK", ending="1").status_code == 422
+
+    emails = [row["email"] for name in clubs for row in create(name).json()["created"]]
+    assert len(emails) == len(set(emails))
+    for name in clubs:  # every organization now has a complete team
+        team = api.get(f"/organizations/{clubs[name]}/team", headers=admin).json()
+        assert {"leader", "organizer", "scanner"} <= {person["access"] for person in team}, name
+
+
+def test_admin_sets_a_new_password(api):
+    admin = login(api, "admin")
+    people = {row["email"]: row["id"] for row in api.get("/admin/users", headers=admin).json()}
+
+    def change(email, password, headers=admin):
+        return api.post(f"/admin/users/{people[email]}/password", json={"password": password},
+                        headers=headers).status_code
+
+    student = "student@eventiq.test"
+    assert change(student, "NewPass99", login(api, "organizer")) == 403
+    assert change(student, "short") == 422
+    assert change("admin@eventiq.test", "NewPass99") == 409
+    assert change(student, "NewPass99") == 200
+    for password, status in (("NewPass99", 200), ("Student123!", 401)):
+        assert api.post("/auth/login", json={"email": student, "password": password}).status_code == status
+
+
 def test_insights_use_local_time(api):
     """21:30 UTC on Sunday is already Monday in Jordan."""
     organizer = login(api, "organizer")

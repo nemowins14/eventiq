@@ -697,15 +697,23 @@ def report_clubs(db, user):
 
 @app.get("/insights/report")
 def insights_report(months: int = Query(6, ge=0, le=60), scope: Literal["mine", "all"] = "mine",
+                    start: AwareDatetime | None = None, end: AwareDatetime | None = None,
                     timezone_offset_minutes: int = Query(0, ge=-840, le=840),
                     user: User = Depends(staff_user), db: Session = Depends(get_db)):
-    """The Insights page. The calculations are in insights.py. months=0 means all time.
+    """The Insights page. The calculations are in insights.py.
 
+    The period is start to end. Without them it is the last months, and months=0 means all time.
     With scope=all, organizers learn from the events of every organization. They see
     statistics without names, and can only open the events of their own organizations.
     """
     own = report_clubs(db, user)
-    return insights.report(db, None if scope == "all" else own, months, timezone_offset_minutes, own)
+    if start and end:
+        period = to_utc(start), to_utc(end)
+        if not timedelta(0) < period[1] - period[0] <= timedelta(days=3660):
+            raise HTTPException(400, "The end must be after the start")
+    else:
+        period = (now() - timedelta(days=30.4 * months), now()) if months else None
+    return insights.report(db, None if scope == "all" else own, period, timezone_offset_minutes, own)
 
 
 @app.post("/reports/key")
@@ -958,6 +966,68 @@ def block_user(user_id: int, data: schemas.BlockIn, admin: User = Depends(admin_
     user.blocked = data.blocked
     db.commit()
     return {"message": "Account blocked" if data.blocked else "Account unblocked"}
+
+
+@app.post("/admin/users/{user_id}/password")
+def set_password(user_id: int, data: schemas.SetPasswordIn, admin: User = Depends(admin_user),
+                 db: Session = Depends(get_db)):
+    """For people who forgot their password. Nobody can read a password, only replace it."""
+    user = find(db, User, user_id, "Account")
+    if user.role == "admin":
+        raise HTTPException(409, "The password of an administrator cannot be changed here")
+    user.password_hash = hash_password(data.password)
+    notify(db, user.user_id, "New password", "An administrator changed your password.")
+    db.commit()
+    return {"message": "Password changed"}
+
+
+# Short names for the e-mails of the team accounts. Other clubs use their first word.
+NICKNAMES = {
+    "Data Science Club": "datascience", "Cybersecurity Club": "cyber",
+    "Association of Energy Engineers Club": "energy", "Deanship of Student Affairs": "deanship",
+    "Bank of Jordan": "bankofjordan", "Arab Bank": "arabbank",
+}
+TEAM = (("_main", "leader", "Main Organizer"), ("_organize", "organizer", "Organizer"),
+        ("1", "scanner", "Ticket Checker 1"), ("2", "scanner", "Ticket Checker 2"))
+
+
+def nickname(name):
+    """For example careem. Very short names get longer, so the password is long enough."""
+    word = "".join(filter(str.isalnum, name.split()[0].lower()))
+    short = NICKNAMES.get(name, word)
+    return short if len(short) >= 4 else short + "team"
+
+
+@app.post("/organizations/{organization_id}/team-accounts")
+def create_team_accounts(organization_id: int, data: schemas.TeamAccountsIn,
+                         admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Ready accounts for one organization. The password is the short name + the ending.
+
+    An e-mail that already exists is never changed, because it can belong to somebody else.
+    """
+    club = find(db, Organization, organization_id, "Organization")
+    short = nickname(club.name)
+    password = short + data.ending
+    hashed = None
+    has_leader = db.scalar(select(Membership).where(
+        Membership.organization_id == organization_id, Membership.org_role == "leader").limit(1))
+    created, skipped = [], []
+    for ending, access, title in TEAM:
+        email = f"{short}{ending}@gmail.com"
+        if access == "leader" and has_leader:
+            continue
+        if db.scalar(select(User).where(User.email == email)):
+            skipped.append(email)
+            continue
+        hashed = hashed or hash_password(password)
+        person = User(name=f"{club.name} {title}"[:120], email=email, password_hash=hashed,
+                      role="organizer", blocked=False)
+        db.add(person)
+        db.flush()
+        db.add(Membership(user_id=person.user_id, organization_id=organization_id, org_role=access))
+        created.append({"email": email, "access": access})
+    db.commit()
+    return {"organization": club.name, "password": password, "created": created, "skipped": skipped}
 
 
 @app.post("/admin/events/{event_id}/approve")

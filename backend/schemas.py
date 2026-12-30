@@ -89,5 +89,13 @@ class TeamMemberIn(EmailModel):
     password: str = Field(default="", max_length=200)
 
 
+class SetPasswordIn(BaseModel):
+    password: str = Field(min_length=8, max_length=200)
+
+
+class TeamAccountsIn(BaseModel):
+    ending: Text(4, 40)  # added to the short name of the organization
+
+
 class BlockIn(BaseModel):
     blocked: bool
