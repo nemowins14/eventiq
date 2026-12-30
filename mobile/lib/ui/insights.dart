@@ -173,10 +173,10 @@ class _InsightsPageState extends State<InsightsPage> {
       NumberRow(
         NumberCard('Average rating of 5', numbers['rating'] ?? '–', Icons.star_outline),
         NumberCard(
-          'Visitors who returned',
-          percentText(numbers['returning']),
-          Icons.replay_outlined,
-          progress: (numbers['returning'] ?? 0) / 100,
+          'Registered in the first 3 days',
+          percentText(numbers['early']),
+          Icons.bolt_outlined,
+          progress: (numbers['early'] ?? 0) / 100,
         ),
       ),
     ];

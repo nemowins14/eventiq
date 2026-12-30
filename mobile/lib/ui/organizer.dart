@@ -503,6 +503,7 @@ class ManageEventPage extends StatelessWidget {
             ],
             ...attendeeList(attendees),
             if (canEdit && active) ...eventActions(context, event, reload),
+            if (event['access'] == 'admin') deleteButton(context, event),
           ];
         },
       ),
@@ -576,6 +577,32 @@ class ManageEventPage extends StatelessWidget {
   }
 
   // ------------------------------ end the event and feedback
+
+  /// Only for administrators, for example to remove a test event.
+  Widget deleteButton(BuildContext context, Json event) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: OutlinedButton.icon(
+        style: dangerButton,
+        onPressed: () async {
+          final sure = await confirm(
+            context,
+            'Delete this event?',
+            '"${event['title']}" is deleted with its ${event['registered']} registrations, '
+                'its feedback, tasks and expenses. This cannot be undone.',
+            'Delete',
+          );
+          if (!sure) return;
+          await attempt(() async {
+            await EventApi.instance.post('/admin$path/delete');
+            if (context.mounted) Navigator.pop(context);
+          }, 'Event deleted');
+        },
+        icon: const Icon(Icons.delete_forever_outlined),
+        label: const Text('Delete event'),
+      ),
+    );
+  }
 
   Widget endButton(BuildContext context, Future<void> Function() reload) {
     return Padding(

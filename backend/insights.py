@@ -115,7 +115,7 @@ def report(db, clubs, months, offset_minutes):
 
 
 def numbers(events):
-    people = Counter(row.user_id for event in events for row in event["confirmed"] if row.checked_in_at)
+    people = {row.user_id for event in events for row in event["confirmed"] if row.checked_in_at}
     registered = total(events, "registered")
     seated = [event for event in events if event["event"].capacity]  # open areas have no seats
     return {
@@ -127,8 +127,18 @@ def numbers(events):
         "seats_filled": percent(total(seated, "registered"), sum(event["event"].capacity for event in seated)),
         "rating": average_rating(events),
         "people": len(people),
-        "returning": percent(sum(visits > 1 for visits in people.values()), len(people)),
+        "early": early(events),
     }
+
+
+def early(events):
+    """The share of registrations in the first 3 days after the first one."""
+    fast = whole = 0
+    for event in events:
+        times = sorted(row.created_at for row in event["confirmed"])
+        whole += len(times)
+        fast += sum(time - times[0] < timedelta(days=3) for time in times)
+    return percent(fast, whole)
 
 
 def journey(events):
@@ -273,7 +283,7 @@ def findings(events, local):
     if full:
         add("warning", f"{total(full, 'no_seat')} registrations did not get a seat",
             f"{len(full)} {'event was' if len(full) == 1 else 'events were'} full. "
-            "Choose a larger venue, or repeat the event.")
+            "Choose a larger venue for this kind of event.")
 
     registered = total(events, "registered")
     late = sum(row["value"] for row in lead_times(events)[:2])
@@ -281,11 +291,11 @@ def findings(events, local):
         add("time", f"{percent(late, registered)}% register in the last 3 days",
             "Share the event again in the last days before it starts.")
 
-    unused = [event for event in events if event["registered"] and not event["attended"]]
-    if unused:
-        add("warning", f"No tickets were scanned at {len(unused)} "
-            f"{'event' if len(unused) == 1 else 'events'}",
-            "They count as 0% attendance. Check that the team scans tickets at the door.")
+    fast = early(events)
+    if fast is not None and fast >= 70:
+        add("time", f"{fast}% register in the first 3 days",
+            "Seats go quickly after an event is announced. Announce it on a busy day, "
+            "when most students are at the university.")
     return result[:5]
 
 

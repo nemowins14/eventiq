@@ -476,7 +476,7 @@ def test_old_venues_are_removed(api):
             main.remove_old_venues(session)
     organizer = login(api, "organizer")
     names = [venue["name"] for venue in api.get("/venues", headers=organizer).json()]
-    assert len(names) == 6 and "Hall A" not in names and "Lab 1" not in names
+    assert len(names) == 8 and "Hall A" not in names and "Lab 1" not in names
     event = api.get(f"/events/{coming}", headers=organizer).json()
     assert (event["venue_name"], event["capacity"], event["registered"]) == ("Luay Shamoot", 70, 2)
     event = api.get(f"/events/{past}", headers=organizer).json()
@@ -660,7 +660,7 @@ def test_example_events(api):
     assert api.post(path, headers=login(api, "organizer")).status_code == 403
     count = api.post(path, headers=admin).json()["events"]
     assert api.post(path, headers=admin).status_code == 409
-    assert api.get(path, headers=admin).json()["events"] == count == len(demo_history.HISTORY)
+    assert api.get(path, headers=admin).json()["events"] == count == len(demo_history.PORTAL) + len(demo_history.INVENTED)
     assert len(api.get("/admin/users", headers=admin).json()) == accounts  # visitors are not listed
 
     with db.Session(db.engine) as session:
@@ -668,22 +668,56 @@ def test_example_events(api):
         for event in session.query(db.Event).filter(db.Event.event_id.in_(demo_history.example_events(session))):
             start, end = event.starts_at + main.JORDAN, event.ends_at + main.JORDAN
             assert start.weekday() not in (4, 5) and start.hour >= 8 and (end.hour, end.minute) <= (17, 0)
-            assert event.ends_at < main.now()
-            assert event.venue.name not in booked.setdefault(start.date(), [])
-            booked[start.date()].append(event.venue.name)
+            assert (event.status == "completed") == (event.ends_at < main.now())
+            for first, last in booked.setdefault(event.venue.name, []):
+                assert end <= first or start >= last, event.title  # one event at a time in a venue
+            booked[event.venue.name].append((start, end))
             rows = session.query(db.Registration).filter_by(event_id=event.event_id).all()
             seats = [row for row in rows if row.ticket_code]
-            assert not event.capacity or len(seats) <= event.capacity
+            assert seats and (not event.capacity or len(seats) <= event.capacity)
+            assert event.status == "published" or any(row.checked_in_at for row in rows)
             for row in rows:
                 assert row.created_at < main.registration_end(event)
                 assert not row.checked_in_at or (row.ticket_code and row.created_at < row.checked_in_at < event.ends_at)
 
+        coming = session.query(db.Event).filter(
+            db.Event.event_id.in_(demo_history.example_events(session)),
+            db.Event.status == "published").count()
+
     data = api.get("/insights/report?months=0", headers=admin).json()
-    assert data["finished_events"] == count + 1
+    assert data["finished_events"] == count + 1 - coming
     assert api.post(f"{path}/remove", headers=admin).json()["events"] == 0
     assert api.get("/insights/report?months=0", headers=admin).json()["finished_events"] == 1
     assert api.get(f"/events/{real}/insights", headers=admin).json()["confirmed"] == 3
     assert api.get("/organizations", headers=admin).json() == clubs
+
+
+def test_coming_example_event_ends(api):
+    """Nobody scans invented visitors, so the server does it when the event is over."""
+    api.post("/admin/example-events", headers=login(api, "admin"))
+    with db.Session(db.engine) as session:
+        event = session.query(db.Event).filter_by(title="Learn Better: Real Challenges, Smart Strategies").one()
+        rows = session.query(db.Registration).filter_by(event_id=event.event_id)
+        rows.update({"checked_in_at": None})
+        session.query(db.Feedback).filter_by(event_id=event.event_id).delete()
+        event.status = "published"
+        session.commit()
+        demo_history.finish_events(session)
+        assert event.status == "completed" and any(row.checked_in_at for row in rows)
+
+
+def test_only_admin_deletes_an_event(api):
+    event_id, student = published_event(api), login(api, "student")
+    register(api, event_id, student)
+    path = f"/admin/events/{event_id}/delete"
+    assert api.post(path, headers=login(api, "organizer")).status_code == 403
+    before = len(api.get("/events", headers=student).json())
+    assert api.post(path, headers=login(api, "admin")).status_code == 200
+    assert len(api.get("/events", headers=student).json()) == before - 1
+    assert api.get("/registrations/me", headers=student).json() == []
+    news = api.get("/notifications", headers=student).json()
+    assert "has been cancelled" in news[0]["message"]
+    assert api.post(path, headers=login(api, "admin")).status_code == 404
 
 
 # ---------------------------------------------------------------- insights and Power BI
@@ -733,7 +767,7 @@ def test_insights_report_counts(api):
     data = api.get("/insights/report?months=1", headers=organizer).json()
     assert data["numbers"] == {
         "events": 5, "registered": 50, "attended": 28, "attendance": 56, "no_shows": 22,
-        "seats_filled": 71, "rating": None, "people": 8, "returning": 100}
+        "seats_filled": 71, "rating": None, "people": 8, "early": 100}
     assert data["before"]["attendance"] == 100
     assert [(row["name"], row["events"], row["attendance"]) for row in data["categories"]] == [
         ("Workshop", 3, 80), ("Seminar", 2, 20)]

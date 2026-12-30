@@ -28,7 +28,7 @@ final full = {
   'finished_events': 9,
   'numbers': {
     'events': 9, 'registered': 1234, 'attended': 987, 'attendance': 80, 'no_shows': 247, //
-    'seats_filled': 71, 'rating': 4.2, 'people': 300, 'returning': 45,
+    'seats_filled': 71, 'rating': 4.2, 'people': 300, 'early': 45,
   },
   'before': {'attendance': 71},
   'findings': [
@@ -85,7 +85,7 @@ final little = {
   'finished_events': 1,
   'numbers': {
     'events': 1, 'registered': 0, 'attended': 0, 'attendance': null, 'no_shows': 0, //
-    'seats_filled': 0, 'rating': null, 'people': 0, 'returning': null,
+    'seats_filled': 0, 'rating': null, 'people': 0, 'early': null,
   },
   'before': null,
   'findings': [],

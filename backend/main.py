@@ -25,7 +25,7 @@ import insights
 import schemas
 from db import (
     CONNECTIONS, Event, Expense, Feedback, Membership, Notification, Organization,
-    Registration, Task, User, Venue, engine, get_db, now, setup_database,
+    Registration, Task, User, Venue, delete_events, engine, get_db, now, setup_database,
 )
 from security import (
     REPORT_KEY_DAYS, check_password, create_report_key, create_token, hash_password,
@@ -41,6 +41,7 @@ async def lifespan(app):
     setup_database()
     with Session(engine) as db:
         remove_old_venues(db)
+        demo_history.finish_events(db)
     yield
 
 
@@ -975,6 +976,21 @@ def decide(db, event_id, status, title, message):
     return event_json(db, event)
 
 
+@app.post("/admin/events/{event_id}/delete")
+def delete_event(event_id: int, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Delete an event for ever, with its registrations, feedback, tasks and expenses."""
+    # The lock makes a registration at the same moment wait. Then it finds no event.
+    event = db.scalar(select(Event).where(Event.event_id == event_id).with_for_update())
+    if event is None:
+        raise HTTPException(404, "Event not found")
+    if event.status == "published" and event.ends_at > now():
+        tell_registered_people(db, event, "Event cancelled", "has been cancelled.")
+        db.flush()
+    delete_events(db, [event_id])
+    db.commit()
+    return {"message": "Event deleted"}
+
+
 @app.post("/admin/venues", status_code=201)
 def add_venue(data: schemas.VenueIn, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
     if db.scalar(select(Venue).where(Venue.name == data.name)):
@@ -992,14 +1008,14 @@ def example_events(admin: User = Depends(admin_user), db: Session = Depends(get_
 
 @app.post("/admin/example-events", status_code=201)
 def add_example_events(admin: User = Depends(admin_user), db: Session = Depends(get_db)):
-    """Invented past events for a demonstration. See demo_history.py."""
+    """Example events for a demonstration. See demo_history.py."""
     # The lock makes a second click wait, so the events are not added twice.
     db.scalar(select(User.user_id).where(User.user_id == admin.user_id).with_for_update())
     if demo_history.example_events(db):
         raise HTTPException(409, "The example events are already there")
     demo_history.add_history(db)
     db.commit()
-    return {"events": len(demo_history.HISTORY)}
+    return {"events": len(demo_history.PORTAL) + len(demo_history.INVENTED)}
 
 
 @app.post("/admin/example-events/remove")

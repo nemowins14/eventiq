@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import Depends, Request
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Integer, String,
-    UniqueConstraint, create_engine, event as sa_event, inspect, select, text,
+    UniqueConstraint, create_engine, delete, event as sa_event, inspect, select, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Session, relationship
 
@@ -201,6 +201,8 @@ PSUT_VENUES = [
     ("Orange Square", "Open area", 0),
     ("IT Parking", "Open area", 0),
     ("RSS Square", "Open area", 0),
+    ("Hall 205", "", 40),
+    ("Hall 305", "", 40),
 ]
 
 
@@ -212,6 +214,41 @@ def add_missing_venues(db):
             db.add(Venue(name=name, building=building, capacity=capacity))
             db.flush()  # keeps the order of the list
     db.commit()
+
+
+# Some of the student clubs of PSUT, and companies that visit the university.
+ORGANIZATIONS = [
+    ("ACM Club", "Programming and problem solving"),
+    ("IEEE Club", "Student branch for electrical and electronics engineers"),
+    ("Data Science Club", "Data science and artificial intelligence"),
+    ("Cybersecurity Club", "Security skills and competitions"),
+    ("Google Developers Group on Campus", "Google technologies and career skills"),
+    ("DART Entrepreneurial Club", "Entrepreneurship and innovation"),
+    ("Association of Energy Engineers Club", "Renewable energy and the environment"),
+    ("Business Pioneers Club", "Skills for students of the College of Business"),
+    ("Deanship of Student Affairs", "Lectures, awareness, bazaars and student services"),
+    ("BLK", "Company"),
+    ("Astrolabe", "Company"),
+    ("Careem", "Company"),
+    ("Bank of Jordan", "Bank"),
+    ("Arab Bank", "Bank"),
+]
+
+
+def add_missing_organizations(db):
+    names = {name.lower() for name in db.scalars(select(Organization.name))}
+    for name, description in ORGANIZATIONS:
+        if name.lower() not in names:
+            db.add(Organization(name=name, description=description))
+            db.flush()  # keeps the order of the list
+    db.commit()
+
+
+def delete_events(db, events):
+    """Delete events with everything that belongs to them."""
+    for table in (Feedback, Registration, Task, Expense):
+        db.execute(delete(table).where(table.event_id.in_(events)))
+    db.execute(delete(Event).where(Event.event_id.in_(events)))
 
 
 def update_admin_password(db, password):
@@ -248,6 +285,7 @@ def setup_database():
         add_missing_venues(db)
         if db.query(User).first():
             update_admin_password(db, admin_password)
+            add_missing_organizations(db)
             return
 
         student = User(name="Demo Student", email="student@eventiq.test",
@@ -286,4 +324,4 @@ def setup_database():
             demo_event("Cybersecurity Talk", "Seminar", 8, hall, "published"),
             demo_event("Flutter for Beginners", "Workshop", 12, lab, "pending"),
         ])
-        db.commit()
+        add_missing_organizations(db)

@@ -148,10 +148,10 @@ class AdminPage extends StatelessWidget {
                 ),
             ]),
 
-          const Heading('Example past events'),
+          const Heading('Example events'),
           SmallNote(
             examples == 0
-                ? 'Adds invented past events and visitors, so Insights has data to show in a '
+                ? 'Adds example events with invented visitors, so Insights has data to show in a '
                       'demonstration. You can remove them again.'
                 : '$examples example events with invented visitors are included in Insights. '
                       'Remove them before real use.',

@@ -86,8 +86,8 @@ Tap a demo account on the login screen, then **Log in**.
 
 These accounts exist only on your own computer, not in the online version.
 
-To fill the Insights page with invented past events, log in as administrator and choose
-**Admin > Example past events > Add example events**. The same button removes them again.
+To fill the app and the Insights page with example events, log in as administrator and choose
+**Admin > Example events > Add example events**. The same button removes them again.
 
 ## Who can do what
 
