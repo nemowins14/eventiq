@@ -95,7 +95,7 @@ To fill the app and the Insights page with example events, log in as administrat
 |---|---|
 | Student | Register, tickets, feedback |
 | Ticket checker | Also scans tickets of one club |
-| Organizer | Also creates, edits and ends events, and reads feedback |
+| Organizer | Also creates, edits and ends events, reads feedback, and sees the insights of all events |
 | Main organizer | Also adds people to the team and chooses their access |
 | Administrator | Everything: approvals, venues, all accounts and blocking |
 

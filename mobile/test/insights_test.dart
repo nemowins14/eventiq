@@ -169,6 +169,30 @@ void main() {
     expect(paths.last, contains('months=0'));
   });
 
+  testWidgets('organizers choose between all events and their own', (tester) async {
+    answer = {
+      ...full,
+      'events': [
+        {...event, 'title': 'Ours', 'organization': 'Arab Bank', 'mine': true},
+        {...event, 'title': 'Theirs', 'organization': 'ACM Club', 'mine': false},
+      ],
+      'coming': [],
+    };
+    await open(tester, const InsightsPage(), 420, 1);
+    expect(paths.last, contains('scope=all'));
+    expect(find.textContaining('ACM Club'), findsOneWidget);
+    expect(find.text('20%'), findsOneWidget); // no-shows
+    // Only our own event can be opened.
+    expect(find.byIcon(Icons.chevron_right_outlined), findsNWidgets(2)); // the other is Power BI
+    await tester.tap(find.text('My organization'));
+    await tester.pumpAndSettle();
+    expect(paths.last, contains('scope=mine'));
+    EventApi.instance.user = {'role': 'admin'};
+    await open(tester, const InsightsPage(key: ValueKey('admin')), 420, 1);
+    expect(find.text('My organization'), findsNothing);
+    EventApi.instance.user = null;
+  });
+
   for (final text in [1.0, 2.0]) {
     testWidgets('Power BI page, text x$text', (tester) async {
       await open(tester, const PowerBiPage(), 320, text);

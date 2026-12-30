@@ -20,9 +20,15 @@ class _InsightsPageState extends State<InsightsPage> {
   static const periods = {3: '3 months', 6: '6 months', 12: '12 months', 0: 'All time'};
   int months = 6;
 
+  /// Administrators always see every event, so only organizers can choose.
+  final bool canChoose = EventApi.instance.user?['role'] != 'admin';
+  String scope = 'all';
+
   Future<dynamic> load() {
     final offset = DateTime.now().timeZoneOffset.inMinutes;
-    return EventApi.instance.get('/insights/report?months=$months&timezone_offset_minutes=$offset');
+    return EventApi.instance.get(
+      '/insights/report?months=$months&scope=$scope&timezone_offset_minutes=$offset',
+    );
   }
 
   @override
@@ -31,6 +37,29 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (canChoose)
+          Padding(
+            padding: EdgeInsets.fromLTRB(sides.left, 12, sides.right, 0),
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'all', label: Text('All events')),
+                ButtonSegment(value: 'mine', label: Text('My organization')),
+              ],
+              selected: {scope},
+              showSelectedIcon: false,
+              expandedInsets: EdgeInsets.zero,
+              style: SegmentedButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: navy,
+                selectedBackgroundColor: navy,
+                selectedForegroundColor: Colors.white,
+                side: const BorderSide(color: line),
+                padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
+                textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              onSelectionChanged: (choice) => setState(() => scope = choice.first),
+            ),
+          ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: EdgeInsets.fromLTRB(sides.left, 12, sides.right, 0),
@@ -58,8 +87,8 @@ class _InsightsPageState extends State<InsightsPage> {
         ),
         Expanded(
           child: DataView<dynamic>(
-            key: ValueKey(months),
-            name: 'insights $months',
+            key: ValueKey((scope, months)),
+            name: 'insights $scope $months',
             load: load,
             builder: (report, reload) => [
               if (report['finished_events'] == 0)
@@ -93,6 +122,18 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   // ------------------------------ the most important numbers
+
+  /// Opens an event. Events of other organizations are only shown as statistics.
+  VoidCallback? opener(Json event, Future<void> Function() reload) {
+    if (event['mine'] == false) return null;
+    return () async {
+      await openPage(context, ManageEventPage(event['id']));
+      await reload();
+    };
+  }
+
+  /// The organization is only interesting next to the events of others.
+  String? owner(Json event) => canChoose && scope == 'mine' ? null : event['organization'];
 
   String percentText(int? value) => value == null ? '–' : '$value%';
 
@@ -160,9 +201,16 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   List<Widget> numberCards(Json numbers) {
+    final int? came = numbers['attendance'];
+    final noShows = came == null ? null : 100 - came;
     return [
       NumberRow(
-        NumberCard('No-shows', numbers['no_shows'], Icons.person_off_outlined),
+        NumberCard(
+          'No-shows',
+          percentText(noShows),
+          Icons.person_off_outlined,
+          progress: (noShows ?? 0) / 100,
+        ),
         NumberCard(
           'Seats filled',
           percentText(numbers['seats_filled']),
@@ -229,6 +277,7 @@ class _InsightsPageState extends State<InsightsPage> {
                     ? '${event['registered']} registered'
                     : '${event['registered']} of ${event['capacity']}',
                 detail: [
+                  ?owner(event),
                   dateText(event['starts_at']),
                   if (isOpenArea(event)) 'open area, no seat limit',
                   if (event['waiting'] > 0) '${event['waiting']} waiting',
@@ -237,10 +286,7 @@ class _InsightsPageState extends State<InsightsPage> {
                 ].join('  •  '),
                 value: isOpenArea(event) ? 0 : event['registered'] / event['capacity'],
                 whole: isOpenArea(event) ? 0 : 1,
-                onTap: () async {
-                  await openPage(context, ManageEventPage(event['id']));
-                  await reload();
-                },
+                onTap: opener(event, reload),
               ),
           ],
         ),
@@ -306,7 +352,9 @@ class _InsightsPageState extends State<InsightsPage> {
       ),
       ChartCard(
         title: 'Latest events',
-        note: 'Who came and who stayed away. Tap an event to open it.',
+        note: canChoose && scope == 'all'
+            ? 'Who came and who stayed away. You can open the events of your organization.'
+            : 'Who came and who stayed away. Tap an event to open it.',
         legend: const [LegendItem(strong, 'Attended'), LegendItem(pale, 'Did not come')],
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -315,13 +363,15 @@ class _InsightsPageState extends State<InsightsPage> {
               BarRow(
                 name: event['title'],
                 text: '${event['attended']} of ${event['registered']}',
-                detail: event['rating'] == null ? null : 'Rated ${event['rating']} of 5',
+                detail: [
+                  ?owner(event),
+                  if (event['registered'] > 0)
+                    '${(100 * event['attended'] / event['registered']).round()}% came',
+                  if (event['rating'] != null) 'rated ${event['rating']} of 5',
+                ].join('  •  '),
                 value: event['attended'] / mostSeats,
                 whole: event['registered'] / mostSeats,
-                onTap: () async {
-                  await openPage(context, ManageEventPage(event['id']));
-                  await reload();
-                },
+                onTap: opener(event, reload),
               ),
           ],
         ),

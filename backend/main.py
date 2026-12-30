@@ -696,11 +696,16 @@ def report_clubs(db, user):
 
 
 @app.get("/insights/report")
-def insights_report(months: int = Query(6, ge=0, le=60),
+def insights_report(months: int = Query(6, ge=0, le=60), scope: Literal["mine", "all"] = "mine",
                     timezone_offset_minutes: int = Query(0, ge=-840, le=840),
                     user: User = Depends(staff_user), db: Session = Depends(get_db)):
-    """The Insights page. The calculations are in insights.py. months=0 means all time."""
-    return insights.report(db, report_clubs(db, user), months, timezone_offset_minutes)
+    """The Insights page. The calculations are in insights.py. months=0 means all time.
+
+    With scope=all, organizers learn from the events of every organization. They see
+    statistics without names, and can only open the events of their own organizations.
+    """
+    own = report_clubs(db, user)
+    return insights.report(db, None if scope == "all" else own, months, timezone_offset_minutes, own)
 
 
 @app.post("/reports/key")

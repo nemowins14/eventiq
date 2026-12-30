@@ -83,8 +83,11 @@ def average_rating(events):
 # ---------------------------------------------------------------- the report
 
 
-def report(db, clubs, months, offset_minutes):
-    """Everything the Insights page shows. months=0 means all time."""
+def report(db, clubs, months, offset_minutes, own=None):
+    """Everything the Insights page shows. months=0 means all time.
+
+    clubs are the organizations in the statistics, and own are those that the user manages.
+    """
     everything = load(db, clubs)
     offset = timedelta(minutes=offset_minutes)
     finished = [event for event in everything if event["finished"]]
@@ -105,12 +108,12 @@ def report(db, clubs, months, offset_minutes):
         "findings": findings(past, local),
         "journey": journey(past),
         "trend": trend(past, local),
-        "events": [event_row(event) for event in reversed(past[-6:])],
+        "events": [event_row(event, own) for event in reversed(past[-6:])],
         "categories": categories(past),
         "times": times(past, local),
         "lead_times": lead_times(past),
         "ratings": ratings(past),
-        "coming": coming(everything, finished),
+        "coming": coming(everything, finished, own),
     }
 
 
@@ -165,10 +168,11 @@ def trend(events, local):
             for month in range(max(min(groups), last - 11), last + 1)]
 
 
-def event_row(event):
+def event_row(event, own):
     return {"id": event["event"].event_id, "title": event["event"].title,
             "capacity": event["event"].capacity, "registered": event["registered"],
-            "attended": event["attended"], "rating": average_rating([event])}
+            "attended": event["attended"], "rating": average_rating([event]),
+            "organization": event["club"], "mine": own is None or event["event"].organization_id in own}
 
 
 def by_category(events):
@@ -218,7 +222,7 @@ def ratings(events):
     return [{"stars": stars, "value": result[stars]} for stars in (5, 4, 3, 2, 1)]
 
 
-def coming(everything, finished):
+def coming(everything, finished, own):
     """Coming events and how many people to expect: registrations x past attendance.
 
     The attendance of the same category is used if it has enough finished events.
@@ -233,7 +237,7 @@ def coming(everything, finished):
         base = same if len(same) >= MIN_EVENTS else finished if len(finished) >= MIN_EVENTS else []
         rate = attendance(base)
         result.append({
-            **event_row(event), "starts_at": event["event"].starts_at.isoformat() + "Z",
+            **event_row(event, own), "starts_at": event["event"].starts_at.isoformat() + "Z",
             "waiting": sum(row.status == "waitlist" for row in event["registrations"]),
             "expected": None if rate is None else round(event["registered"] * rate / 100),
             "based_on": None if rate is None else name if base is same else "all events",

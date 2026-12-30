@@ -786,6 +786,24 @@ def test_insights_report_counts(api):
     assert api.get("/insights/report?months=-1", headers=organizer).status_code == 422
 
 
+def test_organizers_can_see_the_insights_of_everyone(api):
+    organizer, path = login(api, "organizer"), "/insights/report?months=1"
+    finished_event(4, 3, title="Ours")
+    finished_event(4, 1, 5, organization_id=2, title="Theirs")
+    own = api.get(path, headers=organizer).json()
+    everyone = api.get(path + "&scope=all", headers=organizer).json()
+    assert (own["finished_events"], own["numbers"]["attendance"]) == (1, 75)
+    assert (everyone["finished_events"], everyone["numbers"]["attendance"]) == (2, 50)
+    assert [(event["title"], event["organization"], event["mine"]) for event in everyone["events"]] == [
+        ("Theirs", "Career Club", False), ("Ours", "Technology Club", True)]
+    assert "Visitor" not in str(everyone) and "@" not in str(everyone)
+    theirs = everyone["events"][0]["id"]
+    assert api.get(f"/events/{theirs}/attendees", headers=organizer).status_code == 403
+    assert all(event["mine"] for event in api.get(path, headers=login(api, "admin")).json()["events"])
+    for name in ("student", "member"):
+        assert api.get(path + "&scope=all", headers=login(api, name)).status_code == 403
+
+
 def test_insights_use_local_time(api):
     """21:30 UTC on Sunday is already Monday in Jordan."""
     organizer = login(api, "organizer")
