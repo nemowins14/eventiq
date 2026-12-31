@@ -11,8 +11,99 @@ import 'team.dart';
 
 // ---------------------------------------------------------------- Organize
 
-class OrganizerPage extends StatelessWidget {
+class OrganizerPage extends StatefulWidget {
   const OrganizerPage({super.key});
+
+  @override
+  State<OrganizerPage> createState() => _OrganizerPageState();
+}
+
+class _OrganizerPageState extends State<OrganizerPage> {
+  final search = TextEditingController();
+  // Without a choice, every event is shown.
+  String? organization;
+  String? category;
+  DateTime? day;
+
+  bool get filtered =>
+      search.text.isNotEmpty || organization != null || category != null || day != null;
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  DateTime dayOf(Json event) => DateUtils.dateOnly(DateTime.parse(event['starts_at']).toLocal());
+
+  bool matches(Json event) {
+    final text = '${event['title']} ${event['organization_name']} ${event['venue_name']}';
+    return (organization == null || event['organization_name'] == organization) &&
+        (category == null || event['category'] == category) &&
+        (day == null || dayOf(event) == day) &&
+        text.toLowerCase().contains(search.text.trim().toLowerCase());
+  }
+
+  void clearFilters() => setState(() {
+    search.clear();
+    organization = category = day = null;
+  });
+
+  /// Only days with an event can be chosen.
+  Future<void> chooseDay(List<Json> newestFirst) async {
+    final days = {for (final event in newestFirst) dayOf(event)};
+    final date = await showDatePicker(
+      context: context,
+      initialDate: days.contains(day) ? day : days.first,
+      firstDate: days.last,
+      lastDate: days.first,
+      selectableDayPredicate: days.contains,
+      helpText: 'Days with events',
+    );
+    if (date != null && mounted) setState(() => day = date);
+  }
+
+  List<Widget> filters(List<Json> events) {
+    List<String> names(String key) =>
+        {for (final event in events) event[key] as String}.toList()..sort();
+    return [
+      TextField(
+        controller: search,
+        decoration: const InputDecoration(
+          hintText: 'Search by title, organization or venue',
+          prefixIcon: Icon(Icons.search_outlined),
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      const SizedBox(height: 12),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          FilterMenu(
+            'Organization',
+            organization,
+            names('organization_name'),
+            (name) => setState(() => organization = name),
+          ),
+          FilterMenu(
+            'Category',
+            category,
+            names('category'),
+            (name) => setState(() => category = name),
+          ),
+          FilterLabel(
+            day == null ? 'Day' : dayText(day!),
+            selected: day != null,
+            icon: Icons.calendar_month_outlined,
+            onTap: () => chooseDay(events),
+          ),
+          if (filtered) TextButton(onPressed: clearFilters, child: const Text('Clear')),
+        ],
+      ),
+      const SizedBox(height: 16),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -20,42 +111,113 @@ class OrganizerPage extends StatelessWidget {
     return DataView<List<Json>>(
       name: 'my events',
       load: () => EventApi.instance.getList('/events/mine'),
-      builder: (events, reload) => [
-        if (canOrganize)
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: () async {
-                    await openPage(context, const EventFormPage());
-                    reload();
-                  },
-                  icon: const Icon(Icons.add_outlined),
-                  label: const Text('New event'),
+      builder: (data, reload) {
+        // The newest event comes first. The server sends the oldest one first.
+        final events = [...data]..sort((a, b) => b['starts_at'].compareTo(a['starts_at']));
+        final found = events.where(matches).toList();
+        return [
+          if (canOrganize)
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () async {
+                      await openPage(context, const EventFormPage());
+                      reload();
+                    },
+                    icon: const Icon(Icons.add_outlined),
+                    label: const Text('New event'),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => openPage(context, const MyTeamsPage()),
-                  icon: const Icon(Icons.groups_outlined),
-                  label: const Text('My team'),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => openPage(context, const MyTeamsPage()),
+                    icon: const Icon(Icons.groups_outlined),
+                    label: const Text('My team'),
+                  ),
                 ),
-              ),
-            ],
-          ),
-        if (canOrganize) const SizedBox(height: 8),
-        Heading(canOrganize ? 'Manage events' : 'Check tickets'),
-        if (events.isEmpty) const EmptyNote('No events yet.', icon: Icons.event_note_outlined),
-        for (final event in events)
-          EventCard(
-            event,
-            onTap: () async {
-              await openPage(context, ManageEventPage(event['id']));
-              reload();
-            },
+              ],
+            ),
+          if (canOrganize) const SizedBox(height: 8),
+          Heading(canOrganize ? 'Manage events' : 'Check tickets'),
+          if (events.isEmpty)
+            const EmptyNote('No events yet.', icon: Icons.event_note_outlined)
+          else
+            ...filters(events),
+          if (events.isNotEmpty && found.isEmpty)
+            const EmptyNote('No events found.', icon: Icons.search_off_outlined),
+          for (final event in found)
+            EventCard(
+              event,
+              key: ValueKey(event['id']),
+              onTap: () async {
+                await openPage(context, ManageEventPage(event['id']));
+                reload();
+              },
+            ),
+        ];
+      },
+    );
+  }
+}
+
+/// A rounded filter button. It is navy while a filter is active.
+class FilterLabel extends StatelessWidget {
+  final String text;
+  final bool selected;
+  final IconData icon;
+  final VoidCallback? onTap;
+  const FilterLabel(
+    this.text, {
+    required this.selected,
+    this.icon = Icons.arrow_drop_down,
+    this.onTap,
+    super.key,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? Colors.white : navy;
+    return ActionChip(
+      avatar: Icon(icon, color: color, size: 18),
+      label: Text(text, overflow: TextOverflow.ellipsis),
+      backgroundColor: selected ? navy : Colors.white,
+      side: BorderSide(color: selected ? navy : line),
+      labelStyle: TextStyle(fontWeight: FontWeight.w700, color: color),
+      onPressed: onTap,
+    );
+  }
+}
+
+/// A filter button that opens a list of names.
+class FilterMenu extends StatelessWidget {
+  final String title;
+  final String? selected;
+  final List<String> names;
+  final void Function(String? name) onChanged;
+  const FilterMenu(this.title, this.selected, this.names, this.onChanged, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuAnchor(
+      style: const MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Colors.white),
+        maximumSize: WidgetStatePropertyAll(Size(320, 400)),
+      ),
+      menuChildren: [
+        for (final name in [null, ...names])
+          MenuItemButton(
+            leadingIcon: Icon(name == selected ? Icons.check : null, color: navy),
+            onPressed: () => onChanged(name),
+            child: Text(name ?? 'All'),
           ),
       ],
+      builder: (_, menu, _) => FilterLabel(
+        selected ?? title,
+        selected: selected != null,
+        onTap: () => menu.isOpen ? menu.close() : menu.open(),
+      ),
     );
   }
 }

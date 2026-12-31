@@ -1171,6 +1171,9 @@ String timeText(String start, String? end) {
 /// 1 becomes "Jan".
 String monthName(int month) => _months[month - 1];
 
+/// "7 Jan 2027".
+String dayText(DateTime day) => '${day.day} ${monthName(day.month)} ${day.year}';
+
 /// 0 becomes "Mon".
 String dayName(int day) => _days[day];
 

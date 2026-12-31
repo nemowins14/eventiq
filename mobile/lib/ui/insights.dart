@@ -62,8 +62,6 @@ class _InsightsPageState extends State<InsightsPage> {
     if (chosen != null && mounted) setState(() => dates = chosen);
   }
 
-  String dayText(DateTime day) => '${day.day} ${monthName(day.month)} ${day.year}';
-
   String get shownPeriod => dates != null
       ? '${dayText(dates!.start)} – ${dayText(dates!.end)}'
       : period == 'All time'
