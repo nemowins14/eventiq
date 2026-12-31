@@ -820,39 +820,6 @@ def test_insights_of_chosen_dates(api):
     assert read(1, -1).status_code == 400
 
 
-def test_team_accounts(api):
-    admin = login(api, "admin")
-    clubs = {club["name"]: club["id"] for club in api.get("/organizations", headers=admin).json()}
-    api.post("/auth/register", json={"name": "Someone Else", "email": "careem1@gmail.com",
-                                     "password": "MyOwn123!"})
-
-    def create(name, headers=admin, ending="9876"):
-        return api.post(f"/organizations/{clubs[name]}/team-accounts", json={"ending": ending},
-                        headers=headers)
-
-    result = create("Careem").json()
-    assert result["password"] == "careem9876"
-    assert [row["email"] for row in result["created"]] == [
-        "careem_main@gmail.com", "careem_organize@gmail.com", "careem2@gmail.com"]
-    assert result["skipped"] == ["careem1@gmail.com"]  # somebody else's account is not touched
-    team = api.get(f"/organizations/{clubs['Careem']}/team", headers=admin).json()
-    assert len(team) == 3
-    assert create("Careem").json()["created"] == []
-
-    answer = api.post("/auth/login", json={"email": "careem_main@gmail.com", "password": "careem9876"})
-    main = {"Authorization": "Bearer " + answer.json()["token"]}
-    assert api.get(f"/organizations/{clubs['Careem']}/team", headers=main).status_code == 200
-    assert create("BLK", headers=main).status_code == 403
-    assert create("BLK").json()["password"] == "blkteam9876"
-    assert create("BLK", ending="1").status_code == 422
-
-    emails = [row["email"] for name in clubs for row in create(name).json()["created"]]
-    assert len(emails) == len(set(emails))
-    for name in clubs:  # every organization now has a complete team
-        team = api.get(f"/organizations/{clubs[name]}/team", headers=admin).json()
-        assert {"leader", "organizer", "scanner"} <= {person["access"] for person in team}, name
-
-
 def test_admin_sets_a_new_password(api):
     admin = login(api, "admin")
     people = {row["email"]: row["id"] for row in api.get("/admin/users", headers=admin).json()}

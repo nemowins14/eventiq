@@ -1,6 +1,5 @@
 // Screens for administrators: approvals, accounts, venues and organizations.
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/api.dart';
 import '../core/styles.dart';
@@ -44,15 +43,6 @@ class AdminPage extends StatelessWidget {
               leading: IconTile(Icons.manage_accounts_outlined),
               title: Text('Accounts'),
               subtitle: Text('See all e-mails, set a new password or block people'),
-              trailing: Icon(Icons.chevron_right_outlined),
-            ),
-          ),
-          PressCard(
-            onTap: () => openPage(context, TeamAccountsPage(organizations)),
-            child: const Tile(
-              leading: IconTile(Icons.group_add_outlined),
-              title: Text('Team accounts'),
-              subtitle: Text('Create ready accounts for every organization'),
               trailing: Icon(Icons.chevron_right_outlined),
             ),
           ),
@@ -307,128 +297,6 @@ class _AccountsPageState extends State<AccountsPage> {
                   ),
                 ],
               ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------- Team accounts
-
-/// Creates a main organizer, an organizer and two ticket checkers for every organization.
-class TeamAccountsPage extends StatefulWidget {
-  final List<Json> organizations;
-  const TeamAccountsPage(this.organizations, {super.key});
-
-  @override
-  State<TeamAccountsPage> createState() => _TeamAccountsPageState();
-}
-
-class _TeamAccountsPageState extends State<TeamAccountsPage> {
-  String ending = '';
-  bool busy = false;
-  int done = 0;
-  final teams = <Json>[]; // the answers of the server with new accounts
-  final skipped = <String>[];
-
-  Future<void> create() async {
-    setState(() {
-      busy = true;
-      done = 0;
-      skipped.clear();
-    });
-    await attempt(() async {
-      // One request for each organization, because the free server is slow.
-      for (final club in widget.organizations) {
-        final result = await EventApi.instance.post('/organizations/${club['id']}/team-accounts', {
-          'ending': ending,
-        });
-        if (!mounted) return;
-        setState(() {
-          done++;
-          if (result['created'].isNotEmpty) teams.add(result);
-          skipped.addAll(List<String>.from(result['skipped']));
-        });
-      }
-      if (teams.isEmpty) showMessage('Every organization already has its accounts');
-    });
-    if (mounted) setState(() => busy = false);
-  }
-
-  String get list => [
-    for (final team in teams)
-      [
-        '${team['organization']} (password: ${team['password']})',
-        for (final person in team['created'])
-          '${accessNames[person['access']]}: ${person['email']}',
-      ].join('\n'),
-  ].join('\n\n');
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: header('Team accounts'),
-      body: ListView(
-        padding: pagePadding(context),
-        children: [
-          const SmallNote(
-            'Every organization gets a main organizer, an organizer and two ticket checkers. '
-            'For Careem the e-mails are careem_main@gmail.com, careem_organize@gmail.com, '
-            'careem1@gmail.com and careem2@gmail.com. Accounts that already exist are not changed.',
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            enabled: !busy,
-            decoration: InputDecoration(
-              labelText: 'End of the passwords (4+ characters)',
-              helperText: 'The password of Careem will be careem$ending',
-              helperMaxLines: 3,
-            ),
-            onChanged: (text) => setState(() => ending = text.trim()),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: busy || ending.length < 4 ? null : create,
-            icon: const Icon(Icons.group_add_outlined),
-            label: Text(
-              busy ? 'Creating: $done of ${widget.organizations.length}' : 'Create accounts',
-            ),
-          ),
-          if (teams.isNotEmpty) ...[
-            const Heading('New accounts'),
-            const SmallNote(
-              'Copy this list now. The passwords are not shown again, but you can set a new one '
-              'in Accounts.',
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: list));
-                showMessage('Copied');
-              },
-              icon: const Icon(Icons.copy_outlined),
-              label: const Text('Copy the list'),
-            ),
-            const SizedBox(height: 16),
-            for (final team in teams)
-              Panel(
-                child: Tile(
-                  leading: const IconTile(Icons.groups_outlined),
-                  title: Text(team['organization']),
-                  subtitle: Text(
-                    [
-                      'Password: ${team['password']}',
-                      for (final person in team['created'])
-                        '${accessNames[person['access']]}: ${person['email']}',
-                    ].join('\n'),
-                  ),
-                ),
-              ),
-          ],
-          if (skipped.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            SmallNote('Already in use and not changed: ${skipped.join(', ')}'),
-          ],
-        ],
       ),
     );
   }

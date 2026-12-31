@@ -981,55 +981,6 @@ def set_password(user_id: int, data: schemas.SetPasswordIn, admin: User = Depend
     return {"message": "Password changed"}
 
 
-# Short names for the e-mails of the team accounts. Other clubs use their first word.
-NICKNAMES = {
-    "Data Science Club": "datascience", "Cybersecurity Club": "cyber",
-    "Association of Energy Engineers Club": "energy", "Deanship of Student Affairs": "deanship",
-    "Bank of Jordan": "bankofjordan", "Arab Bank": "arabbank",
-}
-TEAM = (("_main", "leader", "Main Organizer"), ("_organize", "organizer", "Organizer"),
-        ("1", "scanner", "Ticket Checker 1"), ("2", "scanner", "Ticket Checker 2"))
-
-
-def nickname(name):
-    """For example careem. Very short names get longer, so the password is long enough."""
-    word = "".join(filter(str.isalnum, name.split()[0].lower()))
-    short = NICKNAMES.get(name, word)
-    return short if len(short) >= 4 else short + "team"
-
-
-@app.post("/organizations/{organization_id}/team-accounts")
-def create_team_accounts(organization_id: int, data: schemas.TeamAccountsIn,
-                         admin: User = Depends(admin_user), db: Session = Depends(get_db)):
-    """Ready accounts for one organization. The password is the short name + the ending.
-
-    An e-mail that already exists is never changed, because it can belong to somebody else.
-    """
-    club = find(db, Organization, organization_id, "Organization")
-    short = nickname(club.name)
-    password = short + data.ending
-    hashed = None
-    has_leader = db.scalar(select(Membership).where(
-        Membership.organization_id == organization_id, Membership.org_role == "leader").limit(1))
-    created, skipped = [], []
-    for ending, access, title in TEAM:
-        email = f"{short}{ending}@gmail.com"
-        if access == "leader" and has_leader:
-            continue
-        if db.scalar(select(User).where(User.email == email)):
-            skipped.append(email)
-            continue
-        hashed = hashed or hash_password(password)
-        person = User(name=f"{club.name} {title}"[:120], email=email, password_hash=hashed,
-                      role="organizer", blocked=False)
-        db.add(person)
-        db.flush()
-        db.add(Membership(user_id=person.user_id, organization_id=organization_id, org_role=access))
-        created.append({"email": email, "access": access})
-    db.commit()
-    return {"organization": club.name, "password": password, "created": created, "skipped": skipped}
-
-
 @app.post("/admin/events/{event_id}/approve")
 def approve_event(event_id: int, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
     return decide(db, event_id, "published", "Event approved", "is now open for registration.")

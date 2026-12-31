@@ -89,9 +89,6 @@ These accounts exist only on your own computer, not in the online version.
 To fill the app and the Insights page with example events, log in as administrator and choose
 **Admin > Example events > Add example events**. The same button removes them again.
 
-To make accounts for the organizations, choose **Admin > Team accounts**. Every organization gets a
-main organizer, an organizer and two ticket checkers. Change the passwords before real use.
-
 ## Who can do what
 
 | Access | Allowed |

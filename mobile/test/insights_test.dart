@@ -4,7 +4,6 @@ import 'dart:convert';
 
 import 'package:eventiq/core/api.dart';
 import 'package:eventiq/core/styles.dart';
-import 'package:eventiq/ui/admin.dart';
 import 'package:eventiq/ui/insights.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -210,31 +209,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Choose the first and the last day'), findsOneWidget);
   });
-
-  for (final text in [1.0, 2.0]) {
-    testWidgets('team accounts page, text x$text', (tester) async {
-      answer = {
-        'organization': 'Careem',
-        'password': 'careem9876',
-        'created': [
-          {'email': 'careem_main@gmail.com', 'access': 'leader'},
-        ],
-        'skipped': ['careem1@gmail.com'],
-      };
-      final clubs = [
-        {'id': 1, 'name': 'Careem'},
-      ];
-      await open(tester, TeamAccountsPage(clubs), 320, text);
-      await tester.enterText(find.byType(TextField), '9876');
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Create accounts'));
-      await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView), const Offset(0, -500));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Password: careem9876'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-  }
 
   for (final text in [1.0, 2.0]) {
     testWidgets('Power BI page, text x$text', (tester) async {
